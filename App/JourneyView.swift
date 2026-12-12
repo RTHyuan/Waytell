@@ -31,6 +31,10 @@ struct JourneyCard: View {
             } icon: { Image(systemName: heading.1).foregroundStyle(Palette.accent) }
                 .font(.title3.bold()).accessibilityAddTraits(.isHeader)
             GuidanceText(message: scanner.message, feedback: scanner.feedback)
+            if !scanner.sceneDetails.isEmpty {
+                Text(scanner.sceneDetails).font(.callout)
+                    .accessibilityIdentifier("sceneDetails")
+            }
             if scanner.canGuide {
                 ForEach(route.choices, id: \.self) { option in
                     Button(option.label) {

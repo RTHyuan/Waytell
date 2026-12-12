@@ -27,13 +27,13 @@ struct RootView: View {
                     .tint(Palette.accent).padding(.horizontal, 19).padding(.vertical, 13)
                     .surface(Palette.paper, radius: Radius.control).accessibilityIdentifier("voice")
             }
-            .navigationTitle("PathSense")
+            .navigationTitle("你想去哪里？")
             .toolbar { helpItem }
             .navigationDestination(isPresented: navigating) {
                 page(spacing: 14) {
                     if let route = scanner.journey { navigationContent(route) }
                 }
-                .navigationTitle("PathSense").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle("Waytell").navigationBarTitleDisplayMode(.inline)
                 .navigationBarBackButtonHidden()
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -79,7 +79,6 @@ struct RootView: View {
     }
     private var destinationEntry: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("你想去哪里？").font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Button { editing = false; scanner.dictate() } label: {
                 switch scanner.dictationPhase {
                 case .idle: Label("说出目的地", systemImage: "mic.fill")
@@ -127,8 +126,13 @@ struct RootView: View {
         ForEach(Array(Facility.allCases.enumerated()), id: \.element) { index, item in
             if index != 0 { Divider().padding(.leading, 54) }
             let symbol: String = switch item {
-            case .lift: "arrow.up.arrow.down"; case .exit: "door.left.hand.open"
-            case .stairs: "stairs"; case .restroom: "figure.stand.dress.line.vertical.figure"
+            case .lift: "arrow.up.arrow.down"
+            case .exit: "door.left.hand.open"
+            case .stairs: "stairs"
+            case .mensRestroom: "figure.stand"
+            case .womensRestroom: "figure.stand.dress"
+            case .accessibleRestroom: "figure.roll"
+            case .restroom: "figure.stand.dress.line.vertical.figure"
             }
             targetRow(item.rawValue, symbol: symbol, id: "facility-\(item.rawValue)")
         }
@@ -250,26 +254,30 @@ struct RootView: View {
                 info("查看路牌", "viewfinder", "转动手机环顾四周。看到牌时，让名称、楼层和对应箭头一起入镜。导航会记住标识的位置。")
                 info("沿平坦过道行走", "figure.walk", "把手机朝向身体前方，略向下倾约三十至四十五度。按提示原地转向，轻震后点“手机已朝向身体前方”。听到“向前迈一步”只迈一步，站稳后等下一次检查。保持身体和手机朝向时无需重复点击。遇到台阶，留在原地向两侧扫描。若只有台阶，请陪同人员协助。")
                 info("现场核对", "signpost.right", "请核对通道和独立门牌后再确认。行走和避障时，继续使用惯常的出行辅助。")
-                info("相机与隐私", "lock", "中文听写和脚前通行检查在 iPhone 上完成。启用云端后，\(cloudDisclosure)暂停、进入后台或结束导航会停止新的采集和发送。")
-                Section("云端视觉") {
-                    Text(scanner.networkNote).accessibilityIdentifier("cloudStatus")
-                    if scanner.directCloudAvailable {
-                        Text("这台 iPhone 可通过无线局域网或蜂窝网络连接云端识图服务。")
-                    } else {
-                        TextField("配对 Mac 显示的完整地址",text:$scanner.proxyAddress)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).disabled(scanner.cloudEnabled || scanner.checkingCloud)
-                            .accessibilityIdentifier("proxyAddress")
+                if scanner.localVisionOnly {
+                    info("相机与隐私", "lock", "场景描述、读牌和导航在这台 iPhone 上运行。暂停或结束导航会停止采集。")
+                } else {
+                    info("相机与隐私", "lock", "中文听写和脚前通行检查在 iPhone 上完成。启用云端后，\(cloudDisclosure)暂停、进入后台或结束导航会停止新的采集和发送。")
+                    Section("云端视觉") {
+                        Text(scanner.networkNote).accessibilityIdentifier("cloudStatus")
+                        if scanner.directCloudAvailable {
+                            Text("这台 iPhone 可通过无线局域网或蜂窝网络连接云端识图服务。")
+                        } else {
+                            TextField("配对 Mac 显示的完整地址",text:$scanner.proxyAddress)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).disabled(scanner.cloudEnabled || scanner.checkingCloud)
+                                .accessibilityIdentifier("proxyAddress")
+                        }
+                        Button(scanner.cloudEnabled ? "切换到仅本机" : "启用云端视觉") {
+                            if scanner.cloudEnabled { scanner.configureCloud(enable:false) } else { confirmCloud=true }
+                        }.accessibilityIdentifier("enableCloud")
+                        Button("用公开门照测试连接") { Task { await scanner.checkCloud() } }
+                            .disabled(scanner.checkingCloud || scanner.canGuide).accessibilityIdentifier("testCloudConnection")
+                        if !scanner.cloudTestNote.isEmpty { Text(scanner.cloudTestNote).accessibilityIdentifier("cloudTestResult") }
                     }
-                    Button(scanner.cloudEnabled ? "切换到仅本机" : "启用云端视觉") {
-                        if scanner.cloudEnabled { scanner.configureCloud(enable:false) } else { confirmCloud=true }
-                    }.accessibilityIdentifier("enableCloud")
-                    Button("用公开门照测试连接") { Task { await scanner.checkCloud() } }
-                        .disabled(scanner.checkingCloud || scanner.canGuide).accessibilityIdentifier("testCloudConnection")
-                    if !scanner.cloudTestNote.isEmpty { Text(scanner.cloudTestNote).accessibilityIdentifier("cloudTestResult") }
-                }
-                Section("楼层参考图") {
-                    Text(scanner.mapNote)
-                    Button("导入本地楼层图") { importMap=true }; Button("使用无图导航") { scanner.clearPrior() }
+                    Section("楼层参考图") {
+                        Text(scanner.mapNote)
+                        Button("导入本地楼层图") { importMap=true }; Button("使用无图导航") { scanner.clearPrior() }
+                    }
                 }
                 if !scanner.metricsText.isEmpty {
                     Section("本次测试记录") { ShareLink("分享本次一步许可和停步记录",item:scanner.metricsText) }

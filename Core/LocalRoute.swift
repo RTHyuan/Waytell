@@ -27,6 +27,22 @@ struct NearField {
     /// Exposure and tracking allow a holding-angle hint even when LiDAR has no usable returns.
     var canCoachFraming = false
     var liveStepView: LiveStepView? = nil
+    /// Geometric corridor axis & perpendicular side-wall distances from ARKit vertical wall planes (works without LiDAR!).
+    var corridorWallHeading: Double? = nil
+    var leftWallMeters: Double? = nil
+    var rightWallMeters: Double? = nil
+    /// Closest front-blocking vertical ARKit plane (glass wall, closed/half-open door leaf, pillar, banner) intersecting center strip (`<= 0.95m`).
+    var frontBlockingPlaneMeters: Double? = nil
+    /// Mid-range perpendicular front wall / end-of-corridor vertical plane (`0.96...4.20m`) for early visual junction stop line & proactive T-junction stop BEFORE hitting the wall.
+    var approachingFrontWallMeters: Double? = nil
+    /// 60th-percentile 3D ARKit center-cone feature depth when no front wall blocks ahead (30Hz geometric open-corridor discovery during sweeps!).
+    var openForwardDepthMeters: Double? = nil
+    /// Preferred open detour side (`.left` / `.right`) computed from 3D blocking-plane edge overhang, open sectors, and 3D feature-point clearance.
+    var preferredDetourSide: SceneRegion = .none
+    /// Closest protruding side vertical obstacle (open side door leaf, doorframe, X-banner, pillar) within 0.22..0.95m laterally.
+    var leftSideObstacleMeters: Double? = nil
+    var rightSideObstacleMeters: Double? = nil
+    var floorY: Double? = nil
     var best: Int? { best(toward: 0) }
     func best(toward angle: Double, among allowed: Set<Int>? = nil) -> Int? {
         let available = sectors.filter { $0.state == .free && (allowed?.contains($0.angle) ?? true) }

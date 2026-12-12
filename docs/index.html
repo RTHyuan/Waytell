@@ -3,134 +3,41 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>PathSense｜面向盲人和低视力人士的室内语音导航系统</title>
-  <meta name="description" content="PathSense 是面向盲人和低视力人士的 iPhone 室内语音导航项目。了解多阶段引导的设计、视觉与近距离空间观测、当前能力及验证范围。">
+  <meta name="description" content="Waytell 是一款面向盲人和低视力人士的 iPhone 室内语音寻路应用。">
+  <title>Waytell｜室内语音寻路</title>
   <style>
-    :root {
-      color-scheme: light dark;
-      --paper: #fafaf6;
-      --panel: #f0f2eb;
-      --ink: #18261d;
-      --muted: #46574e;
-      --accent: #175d40;
-      --rule: #b9c7ba;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
-      color: var(--ink);
-      background: var(--paper);
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --paper: #121a16;
-        --panel: #19251e;
-        --ink: #eef4e9;
-        --muted: #b7c6b9;
-        --accent: #9cdeaf;
-        --rule: #41574a;
-      }
-    }
-    * { box-sizing: border-box; }
-    body, h1, h2, p, figure { margin: 0; }
-    body { font-size: 1.0625rem; line-height: 1.85; }
-    .wrap { margin-inline: auto; width: min(100% - 3rem, 64rem); }
-    a { color: var(--accent); text-underline-offset: .22em; }
-    :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
-    .skip { position: absolute; z-index: 1; left: 1rem; top: -10rem; padding: .45rem .9rem; background: var(--paper); }
-    .skip:focus { top: .5rem; }
-    .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem 1rem; padding-block: .75rem; }
-    header { border-bottom: 1px solid var(--rule); }
-    .brand { font-size: 1.35rem; line-height: 1.25; letter-spacing: -.035em; font-weight: 720; }
-    nav, .links { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; align-items: center; }
-    nav a, .links a { padding-block: .35rem; }
-    nav a { color: var(--muted); font-size: .95rem; }
-    .hero { padding-block: clamp(2.5rem, 6vw, 4.8rem); }
-    h1 { font-size: clamp(1.65rem, 4vw, 3.15rem); line-height: 1.27; font-weight: 690; letter-spacing: -.035em; }
-    .hero .name { display: block; font-size: clamp(3.8rem, 10vw, 6rem); line-height: 1; margin-bottom: .7rem; color: var(--accent); letter-spacing: -.065em; }
-    .screen-reader { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-    .hero p { max-width: 47rem; margin-top: 1.55rem; font-size: clamp(1.08rem, 2vw, 1.22rem); }
-    .row { display: grid; grid-template-columns: minmax(10.5rem, .83fr) minmax(0, 2.05fr); gap: clamp(1.25rem, 4vw, 3.8rem); border-top: 1px solid var(--rule); padding-block: clamp(1.8rem, 4vw, 3rem); }
-    h2 { font-size: clamp(1.35rem, 2.6vw, 1.78rem); line-height: 1.45; font-weight: 680; letter-spacing: -.025em; }
-    .verification { background: var(--panel); border-block: 1px solid var(--rule); }
-    .verification .row, .demo { border-top: 0; }
-    .demo p { color: var(--muted); margin-top: .8rem; }
-    .demo figure { text-align: center; min-width: 0; }
-    video { display: block; margin: auto; width: auto; height: auto; max-width: 100%; max-height: 30rem; background: #151a17; border-radius: .9rem; }
-    figcaption { margin-top: .65rem; font-size: .92rem; color: var(--muted); }
-    .links { margin-top: 1rem; font-size: .95rem; }
-    footer { border-top: 1px solid var(--rule); }
-    footer .bar { padding-block: 1rem; font-size: .95rem; }
-    @media (max-width: 43rem) {
-      .wrap { width: min(100% - 2rem, 40rem); }
-      .row { grid-template-columns: minmax(0, 1fr); gap: .85rem; }
-      .hero { padding-block: 2.6rem; }
-      .demo figure { margin-top: .75rem; }
-      video { max-height: 26rem; }
-    }
+    :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: #1d1d1f; background: #fff; }
+    body { margin: 0; }
+    main { max-width: 1120px; margin: auto; padding: 56px 28px 80px; }
+    header { font-size: 21px; font-weight: 650; margin-bottom: 80px; }
+    .hero { display: grid; grid-template-columns: 1fr minmax(250px, 370px); gap: 60px; align-items: center; }
+    h1 { font-size: clamp(40px, 6vw, 70px); line-height: 1.1; letter-spacing: -.035em; margin: 0 0 28px; }
+    p { font-size: 19px; line-height: 1.8; color: #424245; }
+    img { max-width: 100%; display: block; }
+    a { color: #1768c1; }
+    section { margin-top: 90px; max-width: 760px; }
+    h2 { font-size: 30px; }
+    footer { margin-top: 80px; font-size: 14px; }
+    @media (max-width: 680px) { main { padding: 30px 24px 60px; } header { margin-bottom: 55px; } .hero { grid-template-columns: 1fr; gap: 36px; } .hero img { max-width: 340px; margin: auto; } section { margin-top: 55px; } }
   </style>
 </head>
 <body>
-  <a class="skip" href="#main">跳到正文</a>
-  <header>
-    <div class="wrap bar">
-      <span class="brand" lang="en">PathSense</span>
-      <nav aria-label="主导航">
-        <a href="#guidance">引导原理</a>
-        <a href="#scope">验证范围</a>
-        <a href="#route">开发回放</a>
-      </nav>
-    </div>
-  </header>
-  <main id="main">
-    <article aria-labelledby="title">
-      <div class="wrap hero">
-        <h1 id="title"><span class="name" lang="en">PathSense</span><span class="screen-reader">｜</span>面向盲人和低视力人士的室内语音导航系统</h1>
-        <p>PathSense 是一款面向盲人和低视力人士的 iPhone 室内语音导航应用，旨在从用户说出或输入目的地开始，经过多个连续的导航阶段，引导用户抵达并核实自己要去的地方。在建筑内部，判断下一步往哪里走所需的信息往往分散在沿途的导览目录、方向标识和入口标牌上。PathSense 通过手机相机识别与目的地有关的线索，结合用户朝向和近处通道的情况，用简短的中文或英文语音提示用户何时转向、向前走或停下。用户移动后，系统依据新的现场观测更新下一项指引，同时保留最终目的地和已经核实的路线信息。这套多阶段导航设计面向跨楼层及其他复杂室内场景，完整行程的最后一个环节是核对目标入口，并由用户确认到达。</p>
-      </div>
-      <section class="wrap row" id="guidance" aria-labelledby="guidance-title">
-        <h2 id="guidance-title">多阶段路线引导</h2>
-        <p>为了让前后两次指引连得起来，PathSense 在多阶段导航中分别记录<strong>最终目的地、当前子任务和已经核实的线索</strong>。最终目的地决定整段行程要去哪里，当前子任务决定此刻需要寻找什么，以及满足什么条件才能继续。不同线索能回答的问题也不同：导览目录可以提供目标所在的楼层，方向牌上的名称和箭头可以提供下一段的行进方向，入口标识可以帮助核对眼前的地点。即使沿途已经读到目的地名称，系统仍需在目标入口核对地点身份，并结合接近情况或用户确认，才能将行程标记为完成。</p>
-      </section>
-      <section class="wrap row" aria-labelledby="speech-title">
-        <h2 id="speech-title">视觉识别与语音反馈</h2>
-        <p>在实际交互中，云端视觉模型结合当前相机画面、用户目的地和最近的提示，判断眼前哪些信息与下一步有关。模型返回一条简短的场景描述、一项建议动作，以及该动作所依据的门、通道或路口在画面中的位置。提示词明确面向盲人和低视力用户，要求每次只描述与导航有关的可见事实，只给一个动作。读到标识时，需要核对设施名称与箭头的对应关系；需要补充观察时，要说明应把镜头转向哪里。场景描述和动作文字由模型按所选语言当次生成，再由 iPhone 合成为中文或英文语音。用户可以暂停或重听。</p>
-      </section>
-      <section class="wrap row" aria-labelledby="spatial-title">
-        <h2 id="spatial-title">前进判断与空间记录</h2>
-        <p><strong>何时主动提示向前走，由现场视觉和手机的近距离空间观测共同决定。</strong> 模型负责辨认该朝哪个目标前进，iPhone 则利用 ARKit 跟踪手机的位置和朝向，检查脚前地面、落脚区域以及身体前方是否有足够空间。只有目标仍与当前视野一致、近处通行条件也满足时，应用才播报前进指引。用户转向或移动后，系统依据新的观测决定下一步。若相机跟踪中断、目标已偏离视野或前方出现障碍，先前的前进判断随即失效。支持 LiDAR 的设备还可以记录局部深度点云，并与移动轨迹、已观测地标一起在 Mac 上查看，以便复核手机当时看到了什么、在何处作出了判断。</p>
-      </section>
-      <section class="verification" id="scope" aria-labelledby="scope-title">
-        <div class="wrap row">
-          <h2 id="scope-title">当前能力与验证范围</h2>
-          <p><strong>当前版本的能力与验证范围。</strong> 默认模式已支持实时环境描述、标识与方向识读，以及引导用户接近当前可辨认的门口。开发模式已通过受控画面回放检验跨楼层任务的阶段切换，包括保留最终目的地、核对楼层和辨认目标入口。真机测试已验证短时轨迹与 LiDAR 点云的采集、导出和显示。整栋建筑内任意起终点的路线规划、行进中的持续定位与偏航纠正，以及最终到达核验，仍未形成完整可用的导航流程。面向盲人及低视力用户的实地全程验证也尚未完成。</p>
-        </div>
-      </section>
-    </article>
-    <section class="wrap row demo" id="route" aria-labelledby="demo-title">
+  <main>
+    <header>Waytell</header>
+    <div class="hero">
       <div>
-        <h2 id="demo-title">开发模式受控回放</h2>
-        <p>这段录屏使用连续测试画面，展示开发模式如何核对路线线索、切换阶段，最后记录用户的到达确认。</p>
-        <div class="links">
-          <a href="media/pathsense-demo.mp4">打开 MP4 录屏</a>
-          <a href="media/captions-zh.vtt">中文字幕</a>
-          <a href="media/captions-en.vtt" lang="en">English captions</a>
-        </div>
+        <h1>路牌上的方向，<br>现在听得见。</h1>
+        <p>Waytell 是一款面向盲人和低视力人士的 iPhone 室内语音寻路应用。它尝试理解周围环境，将门牌、方向标识等线索转化为简短的语音提示。</p>
+        <p><a href="https://github.com/RTHyuan/CPX2026">查看项目源码与介绍</a></p>
       </div>
-      <figure>
-        <video controls playsinline preload="metadata" poster="media/01-home.jpg" aria-label="PathSense 开发模式多阶段导航回放" aria-describedby="demo-caption">
-            <source src="media/pathsense-demo.mp4" type="video/mp4">
-            <track kind="captions" srclang="zh-Hans" label="简体中文" src="data:text/vtt;base64,V0VCVlRUCgowMDowMDowMC4wMDAgLS0+IDAwOjAwOjA2LjAyMArovpPlhaUgNDAy77yM5byA5aeL5oyB57ut5omr5o+P44CCCgowMDowMDowNi4wMjAgLS0+IDAwOjAwOjA3Ljc3MArlj5HnjrDnlpHkvLzpl6jvvIzor7fmoLjlr7npl6jlj6PkuI7pgJrpgZPjgIIKCjAwOjAwOjA3Ljc3MCAtLT4gMDA6MDA6MTIuNDgwCumAmui/h+mXqOWQjueOr+mhvu+8jOWvu+aJvuWImue7j+i/h+eahOmXqOeJjOOAggoKMDA6MDA6MTIuNDgwIC0tPiAwMDowMDoyMS44MzAK6Zeo54mM5pivIDIwOOOAguWvu+aJvualvOWxguebruW9leOAggoKMDA6MDA6MjEuODMwIC0tPiAwMDowMDozMC44MzAK55uu5b2V5bCG55uu5qCH5YiX5Zyo5Zub5qW844CC5a+75om+55S15qKv5oyH56S644CCCgowMDowMDozMC44MzAgLS0+IDAwOjAwOjM4LjUyMArnlLXmoq/moIfor4bmnJ3lj7PjgILmoLjlr7nlkI7liY3lvoDlm5vmpbzjgIIKCjAwOjAwOjM4LjUyMCAtLT4gMDA6MDA6NDYuODcwCualvOWxgueJjOaYvuekuiA0Ru+8jOe7p+e7reayv+acrOWxguaMh+ekuuWvu+aJviA0MDLjgIIKCjAwOjAwOjQ2Ljg3MCAtLT4gMDA6MDA6NTUuNDMwCuacrOWxgueahOaMh+ekuueJjOacneW3pu+8jOe7p+e7reWvu+aJviA0MDLjgIIKCjAwOjAwOjU1LjQzMCAtLT4gMDA6MDA6NTcuMjgwCumVnOWktOWvueWHhiA0MDLvvIzmoLjlr7nni6znq4vpl6jniYzjgIIKCjAwOjAwOjU3LjI4MCAtLT4gMDA6MDA6NTkuMjU1CuS9v+eUqOiAheehruiupOWIsOi+vu+8jOaRhOWDj+WktOWBnOatouOAggo=" default>
-            <track kind="captions" srclang="en" label="English" src="data:text/vtt;base64,V0VCVlRUCgowMDowMDowMC4wMDAgLS0+IDAwOjAwOjA2LjAyMApFbnRlciByb29tIDQwMiBhbmQgc3RhcnQgY29udGludW91cyBzY2FubmluZy4KCjAwOjAwOjA2LjAyMCAtLT4gMDA6MDA6MDcuNzcwCkNoZWNrIHRoZSBwb3NzaWJsZSBkb29yd2F5IGFuZCB0aGUgcGFzc2FnZS4KCjAwOjAwOjA3Ljc3MCAtLT4gMDA6MDA6MTIuNDgwCkFmdGVyIHBhc3NpbmcgdGhyb3VnaCB0aGUgZG9vciwgbG9vayBmb3IgdGhlIHJvb20gcGxhdGUuCgowMDowMDoxMi40ODAgLS0+IDAwOjAwOjIxLjgzMApUaGUgc3RhcnRpbmcgcm9vbSBwbGF0ZSByZWFkcyAyMDguIExvb2sgZm9yIGEgZGlyZWN0b3J5LgoKMDA6MDA6MjEuODMwIC0tPiAwMDowMDozMC44MzAKVGhlIGRpcmVjdG9yeSBsaXN0cyB0aGUgZGVzdGluYXRpb24gb24gNEYuIExvb2sgZm9yIGEgbGlmdCBzaWduLgoKMDA6MDA6MzAuODMwIC0tPiAwMDowMDozOC41MjAKVGhlIGxpZnQgc2lnbiBwb2ludHMgcmlnaHQuIENoZWNrIHRoZSBsaWZ0IGFuZCB0cmF2ZWwgdG8gNEYuCgowMDowMDozOC41MjAgLS0+IDAwOjAwOjQ2Ljg3MApUaGUgbGFuZGluZyBzaWduIHJlYWRzIDRGLiBGb2xsb3cgdGhlIGNvcnJpZG9yIHNpZ25zIHRvIDQwMi4KCjAwOjAwOjQ2Ljg3MCAtLT4gMDA6MDA6NTUuNDMwClRoZSBjb3JyaWRvciBzaWduIHBvaW50cyBsZWZ0IHRvd2FyZCByb29tIDQwMi4KCjAwOjAwOjU1LjQzMCAtLT4gMDA6MDA6NTcuMjgwClNjYW4gYW5kIHZlcmlmeSB0aGUgc3RhbmRhbG9uZSA0MDIgcGxhdGUuCgowMDowMDo1Ny4yODAgLS0+IDAwOjAwOjU5LjI1NQpUaGUgdHJhdmVsZXIgY29uZmlybXMgYXJyaXZhbCBhbmQgdGhlIGNhbWVyYSBzdG9wcy4K">
-            <a href="media/pathsense-demo.mp4">打开 MP4 录屏</a>
-          </video>
-        <figcaption id="demo-caption">iPhone Air 模拟器录屏 · 历史构建 1.0（8）</figcaption>
-      </figure>
-    </section>
-  </main>
-  <footer>
-    <div class="wrap bar">
-      <span lang="en">PathSense</span>
-      <a href="https://github.com/RTHyuan/CPX2026">在 GitHub 查看源码与开发文档</a>
+      <img src="media/waytell-poster.png" alt="Waytell 海报，路牌上的方向，现在听得见。" loading="lazy">
     </div>
-  </footer>
+    <section>
+      <h2>让环境信息听得见</h2>
+      <p>用户说出或输入目的地后，Waytell 通过 iPhone 相机观察沿途环境，结合已经获得的线索与设备姿态，尝试提供观察、转向、前进或停下的提示。</p>
+      <p>Waytell 使用 Apple Intelligence 的设备端模型，并结合 Vision、ARKit 和系统语音能力。项目目前仍在开发和测试中。</p>
+    </section>
+    <footer><a href="https://github.com/RTHyuan/CPX2026">Waytell on GitHub</a></footer>
+  </main>
 </body>
 </html>

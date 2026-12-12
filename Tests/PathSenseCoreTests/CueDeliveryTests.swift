@@ -87,6 +87,20 @@ final class CueDeliveryTests: XCTestCase {
         XCTAssertFalse(noBox.blocks(pose(7, 8), in: book))
     }
 
+    func testHighFrequencySignFramesConfirmOnlyAfterTheSameLandmarkPersists() {
+        var gate = RouteEvidenceGate(now: 0)
+        let sign = WayfindingSigns(target: .plate)
+        for t in [1.0, 1.03, 1.06, 1.09] { XCTAssertFalse(gate.accept(sign, at: t, landmarkID: 3)) }
+        XCTAssertTrue(gate.accept(sign, at: 1.12, landmarkID: 3))
+        XCTAssertFalse(gate.accept(sign, at: 1.14, landmarkID: 4))
+        XCTAssertFalse(gate.accept(sign, at: 1.17, landmarkID: 4))
+        XCTAssertFalse(gate.stillConfirmed(sign, landmarkID: 4))
+        XCTAssertFalse(gate.accept(sign, at: 1.13, landmarkID: 3))
+        XCTAssertTrue(gate.accept(sign, at: 1.25, landmarkID: 4))
+        XCTAssertFalse(gate.accept(sign, at: 9.0, landmarkID: 4))
+        XCTAssertFalse(gate.stillConfirmed(sign, landmarkID: 4))
+    }
+
     func testSamePrintedFactsVoteAcrossDoorBoxJitterButDifferentArrowsDoNot() {
         var a = WayfindingSigns(nearbyRoom: "BSG33")
         a.scene = .init(setting:.room, door:"左侧", doorBoxes:[CGRect(x:0.2,y:0.1,width:0.2,height:0.5)])

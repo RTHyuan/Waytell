@@ -5,7 +5,15 @@ import SwiftUI
     let diagnostics=DeviceDiagnostics()
     var dictationMetrics: DestinationMicrophone.Diagnostics { microphone.diagnostics }
     #endif
-    let camera = SignCamera()
+    let camera: SignCamera
+    typealias SceneReader = @Sendable (Data) async throws -> String
+    private let sceneReader: SceneReader?
+    var localVisionOnly: Bool { sceneReader != nil }
+    @Published private(set) var sceneDetails = ""
+    private var sceneRequest: Task<Void, Never>?
+    private var sceneToken = UUID()
+    private var sceneOrigin: FramePose?
+    private var nextSceneTime = -Double.infinity
     let feedback = Feedback()
     @Published var entry = ""
     @Published private(set) var journey: WayfindingJourney?
@@ -94,6 +102,7 @@ import SwiftUI
         dictationPhase = .idle
     }
     func configureCloud(enable: Bool) {
+        guard !localVisionOnly else { return }
         if enable && planningEndpoint == nil { networkNote="请输入配对 Mac 显示的完整地址。"; return }
         if journey != nil && !isPaused && journey?.stage != .arrived { stopCapture(); isPaused=true; message="配置已更新，点继续重新观察。"; spokenMessage=message }
         cloudEnabled=enable
@@ -162,11 +171,14 @@ import SwiftUI
     private var expiry: Task<Void, Never>?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    init() {
+    init(camera: SignCamera = SignCamera(), sceneReader: SceneReader? = nil) {
+        self.camera = camera
+        self.sceneReader = sceneReader
         let defaults = UserDefaults.standard
         defaults.register(defaults: ["voice": true])
         sound = defaults.bool(forKey: "voice")
         history = defaults.stringArray(forKey: "recentTargets") ?? []
+        if localVisionOnly { networkNote = "本机视觉 · 现场观察"; return }
         if storesPairing {
             refreshDeviceAuthorization()
         }
@@ -193,6 +205,7 @@ import SwiftUI
     }
 
     func checkCloud() async {
+        guard !localVisionOnly else { return }
         guard !checkingCloud, !canGuide else { return }
         if storesPairing {
             let previouslyDirect = directCloudAvailable
@@ -236,7 +249,7 @@ import SwiftUI
             cloudTestNote = "连接成功，手机已收到并核对公开门照的规划回复。"
         } catch let e as URLError {
             receipt.status = "failed"; receipt.outcome = "url_" + String(e.errorCode)
-            cloudTestNote = directCloudAvailable ? "未能连接识图服务。请检查手机的无线局域网或蜂窝数据，然后重新测试。" : "未连通。请确认手机可访问配对 Mac，并在系统设置中允许 PathSense 使用本地网络。"
+            cloudTestNote = directCloudAvailable ? "未能连接识图服务。请检查手机的无线局域网或蜂窝数据，然后重新测试。" : "未连通。请确认手机可访问配对 Mac，并在系统设置中允许 Waytell 使用本地网络。"
         } catch let e as CloudHTTPError {
             receipt.status = "failed"; receipt.outcome = "http_" + String(e.status) + (e.reason.map { "_" + $0 } ?? "")
             if directCloudAvailable {
@@ -395,6 +408,7 @@ import SwiftUI
         if let route = journey { live?.updateRoute(route) }
     }
     private func stopCapture() {
+        clearScene()
         if let live { live.closeSegment(); routeMeasures=live.measures; rememberMeasures(); live.stop() }
         live=nil; lastSpatialCue=nil; canCheckDoor=false
         feedback.onSpeech=nil
@@ -426,7 +440,7 @@ import SwiftUI
             self?.consumeSigns(.init(target:.plate), at:frame.time, capturePose:frame, verifiedSymbolID:id)
         }
         feedback.onSpeech={ [weak self] text,time,ended in self?.live?.speech(text,time:time,ended:ended) }
-        camera.start(id: id, target: target, cloud: endpoint != nil) { [weak self] event in
+        camera.start(id: id, target: target, cloud: endpoint != nil || localVisionOnly) { [weak self] event in
             DispatchQueue.main.async {
                 guard let self, self.sessionID == id, !self.isPaused else { return }
                 self.handle(event)
@@ -447,11 +461,13 @@ import SwiftUI
                 spokenMessage = route.prompt.speech
                 if wasInterrupted { feedback.deliver(spokenMessage, sound: sound, haptic: .start, interrupt: true) }
             } else {
+                clearScene()
                 live?.sessionInterrupted(); clearEvidence()
                 present(state.description, haptic: .warning, interrupt: true)
             }
         case .pose(let pose):
             guard canGuide else {return}; live?.pose(pose)
+            if let origin = sceneOrigin, !currentScene(origin, at: pose) { clearScene() }
         case .near(let near):
             guard canGuide else {return}; live?.near(near)
         case .key(let key):
@@ -462,6 +478,7 @@ import SwiftUI
             if let signs { live?.observeReadout(signs, at:key.pose) }
             live?.observation(key, printedRestriction: signs?.restricted == true)
             if let signs, target?.isClassroomDoor != true { consumeSigns(signs, at:key.pose.time, capturePose:key.pose) }
+            observeScene(key)
             let check=live?.canManuallyVerifyDoor ?? false; if check != canCheckDoor {canCheckDoor=check}
         case .frame(let frame, let sampledAt):
             if let route = journey {
@@ -473,6 +490,50 @@ import SwiftUI
         #if DEBUG && targetEnvironment(simulator)
         case .preview(let image): replayPreview = image
         #endif
+        }
+    }
+
+    private func currentScene(_ origin: FramePose, at pose: FramePose) -> Bool {
+        origin.normal && pose.normal && origin.id.sameWorld(pose.id)
+            && (0...7).contains(pose.time - origin.time) && (0...0.8).contains(now - pose.time)
+            && origin.position.groundDistance(pose.position) <= 0.38 && origin.sameView(as: pose, within: 18)
+    }
+
+    private func clearScene() {
+        sceneToken = UUID()
+        sceneRequest?.cancel()
+        sceneRequest = nil
+        sceneOrigin = nil
+        nextSceneTime = -.infinity
+        if !sceneDetails.isEmpty { sceneDetails = "" }
+    }
+
+    private func observeScene(_ key: KeyObservation) {
+        guard let sceneReader, let jpeg = key.jpeg, canGuide, sceneRequest == nil,
+              let pose = camera.latestPose(), currentScene(key.pose, at: pose),
+              now >= nextSceneTime, let route = journey else { return }
+        let token = sceneToken
+        nextSceneTime = now + 3
+        sceneRequest = Task { [weak self] in
+            let description = try? await sceneReader(jpeg)
+            guard let self, !Task.isCancelled, self.sceneToken == token else { return }
+            self.sceneRequest = nil
+            guard self.canGuide, self.journey?.target == route.target, self.journey?.taskVersion == route.taskVersion,
+                  let p = self.camera.latestPose(), self.currentScene(key.pose, at: p) else { return }
+            self.sceneOrigin = key.pose
+            var parts: [String] = []
+            if let description, !description.isEmpty { parts.append("画面可能包含：" + description) }
+            let text = (key.signs?.lines ?? []).filter {
+                $0.confidence >= Float(SignLine.corroboratedConfidence) && !$0.bounds.isEmpty && !$0.text.isEmpty
+            }
+            let targetLines = text.filter { WayfindingParser.sameInscription($0.text, route.searchTarget.text) }
+            var excerpts: [String] = []
+            for line in targetLines + text where !excerpts.contains(line.text) {
+                excerpts.append(line.text)
+                if excerpts.count == 3 { break }
+            }
+            if !excerpts.isEmpty { parts.append("相机读到的文字：" + excerpts.joined(separator: "、")) }
+            self.sceneDetails = parts.isEmpty ? "当前画面缺少可辨认的细节。" : parts.joined(separator: "\n")
         }
     }
     private func consumeSigns(_ signs:WayfindingSigns,at sampledAt:Double,capturePose:FramePose?=nil,verifiedSymbolID:Int?=nil) {

@@ -24,3 +24,9 @@ __pycache__/
 /output/IndoorNavigation-RecordingDemo/App/Resources/RecordingDemo/source.mp4
 /output/Indoor-Navigation-English-Demo-raw.mp4
 *.mp4.sb-*
+
+# Local field recordings and logs
+*.mov
+*.MOV
+offline-walk-log*.json
+offline-camera-*.mp4

@@ -44,7 +44,8 @@ struct SignMeaning: Codable, Equatable {
         guard arrow == nil, case .facility(let facility) = target else { return false }
         if let text, !WayfindingParser.isPlate(SignParser.normalize(text), for: target) { return false }
         switch (symbol, facility) {
-        case (.restroom, .restroom), (.elevator, .lift), (.exit, .exit), (.stairs, .stairs): return true
+        case (.restroom, .restroom), (.restroom, .mensRestroom), (.restroom, .womensRestroom),
+             (.accessible, .accessibleRestroom), (.elevator, .lift), (.exit, .exit), (.stairs, .stairs): return true
         default: return false
         }
     }
@@ -100,12 +101,21 @@ struct WayfindingSigns: Equatable {
     var restricted = false
     var currentLevel: String?
     var target: TargetSign?
+    var rangeEvidence: String? = nil
+    var roomRanges: [RoomRangeClue] = []
+    var overviewLevel: String? = nil
+    var isFloorMap = false
     var nearbyRoom: String?
     var transfer: String?
     var transferArrow: SignArrow?
     var onward: SignArrow?
     var portal: String?
     var portalArrow: SignArrow?
+    var blockHintLabel: String? = nil
+    var blockHintArrow: SignArrow? = nil
+    var wallBlockLetter: String? = nil
+    var oppositeFacility: Facility? = nil
+    var targetBox: ImageBox? = nil
     var scene = SceneClues()
     var signboard = false
 }
@@ -122,6 +132,20 @@ extension Destination {
             .trimmingCharacters(in: CharacterSet(charactersIn: " 。.!！?？"))
             .replacingOccurrences(of:#"^(?:商场|医院|学校)(?:里边的|里面的|里的|的)"#,with:"",options:.regularExpression)
         if let parsed = Destination(text) { self = parsed; return }
+        // Spoken dictation frequently inserts spaces inside alphanumeric room codes ("S B 230" -> "SB230",
+        // "B S G 33" -> "BSG33", "S B 二三零" -> "SB230"). Strict Destination(_:) stays unchanged.
+        if text.contains(where: \.isWhitespace),
+           text.range(of: #"^(?:(?:ROOM|CLASSROOM|RM\.?)\s+|(?:房间号|房間號|房号|房號|房间|房間|教室)\s*)?[A-Za-z0-9\s零一二两兩三四五六七八九十百千万〇幺]+(?:\s*(?:[号號]?(?:教室|房间|房間|室)|[号號]))?$"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil {
+            let compact = text
+                .replacingOccurrences(of: #"^(?:(?:ROOM|CLASSROOM|RM\.?)\s+|(?:房间号|房間號|房号|房號|房间|房間|教室)\s*)"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"\s*(?:[号號]?(?:教室|房间|房間|室)|[号號])$"#, with: "", options: .regularExpression)
+                .filter { !$0.isWhitespace }
+            if let parsed = Destination(compact), case .room = parsed {
+                self = parsed
+                return
+            }
+        }
         guard (1...64).contains(text.count), text.rangeOfCharacter(from: .letters) != nil,
               text.range(of: #"^[\p{L}\p{M}\p{N} &’'·.．\-（）()]+$"#, options: .regularExpression) != nil else { return nil }
         self = .named(text)
@@ -129,11 +153,14 @@ extension Destination {
 }
 
 enum WayfindingParser {
-    private static let floorPattern = #"(?<![A-Z0-9])(?:B[1-9][0-9]?(?:F)?|(?:L|F)[0-9]{1,2}|[0-9]{1,2}\s*F|(?:FLOOR|LEVEL)\s*(?:B\s*)?[0-9]{1,2}|[0-9]{1,2}(?:ST|ND|RD|TH)\s+FLOOR|(?:LOWER\s+)?GROUND\s+FLOOR|LG|GF)(?![A-Z0-9])|(?:地下|负|負|第)?[零一二两兩三四五六七八九十0-9]{1,3}\s*[楼樓层層]"#
-    private static let boardPattern = #"目录|目錄|导览|導覽|指南|索引|分布|分佈|平面图|一览|導引|\b(?:DIRECTOR(?:Y|IES)|INDEX|FLOOR PLAN|STORE GUIDE)\b"#
-    private static let herePattern = #"您在此|你在此|当前位置|当前楼层|所在楼层|本层|本層|\b(?:YOU ARE HERE|CURRENT (?:FLOOR|LEVEL)|YOU ARE ON)\b"#
-    private static let restrictedPattern = #"停用|暂停|暫停|维修|維修|检修|故障|关闭|關閉|禁止|封闭|施工|员工专用|非出口|勿入|请勿进入|\b(?:CLOSED|NO (?:ENTRY|EXIT|ACCESS)|NOT AN EXIT|STAFF ONLY|OUT OF (?:ORDER|SERVICE)|DO NOT (?:ENTER|USE))\b"#
+    private static let floorPattern = #"(?<![A-Z0-9])(?:B[1-9][0-9]?(?:F)?|(?:L|F)[0-9]{1,2}|[0-9]{1,2}\s*F|(?:FLOOR|LEVEL)\s*(?:(?:B\s*)?[0-9]{1,2}|LG|G)|[0-9]{1,2}(?:ST|ND|RD|TH)\s+FLOOR|(?:LOWER\s+)?GROUND\s+FLOOR|LG|GF)(?![A-Z0-9])|(?:地下|负|負|第)?[零一二两兩三四五六七八九十0-9G]{1,3}\s*[楼樓层層]"#
+    private static let boardPattern = #"目录|目錄|导览|導覽|导视|導視|概览|概覽|指南|索引|分布|分佈|平面图|疏散图|房间列表|房間列表|房号列表|房號列表|一览|導引|\b(?:DIRECTO(?:R(?:Y|IES|S)?)?|ORECTO(?:RY)?|INDEX|FLOOR PLAN|ROOM LIST|EXIT PLAN|EVACUATION(?:\s+EXIT)?\s+PLAN|STORE GUIDE)\b"#
+    private static let floorMapPattern = #"平面图|疏散图|导览图|分布图|楼层概览|您在此|您在这里|你在此|\b(?:FLOOR PLAN|EXIT PLAN|EVACUATION(?:\s+EXIT)?\s+PLAN|YOU ARE HERE|NOAREHERE)\b"#
+    private static let herePattern = #"您在此|您在这里|你在此|当前位置|当前楼层|所在楼层|本层|本層|\b(?:YOU ARE HERE|CURRENT (?:FLOOR|LEVEL)|YOU ARE ON)\b"#
+    private static let restrictedPattern = #"停用|暂停|暫停|维修|維修|检修|故障|关闭|關閉|禁止|封闭|封閉|临时封闭|暂不开放|暂停开放|施工|绕行|员工专用|内部区域|非出口|非请莫入|勿入|请勿进入|请勿通行|\b(?:CLOSED|TEMPORARILY CLOSED|NO (?:ENTRY|EXIT|ACCESS)|NOT AN EXIT|STAFF ONLY|AUTHORIZED PERSONNEL ONLY|OUT OF (?:ORDER|SERVICE)|UNDER CONSTRUCTION|DETOUR|KEEP OUT|DO NOT (?:ENTER|USE|CROSS))\b"#
+    private static let nonPlateNoticePattern = #"自习|可使用时间|开放时间|海报|培训|讲座|活动|通知|公告|日程|课表|\b(?:AVAILABLE TIME|OPEN HOURS|SELF[- ]?STUDY|SCHEDULE|POSTER|TRAINING|EVENT|SEMINAR TIME)\b"#
     private static let landmarkPattern = #"(?:[A-Z0-9东東西南北中]{1,3}\s*[座区區翼栋棟馆館]|[\p{Han}]{2,6}(?:大楼|大樓)|(?:WING|ZONE|BLOCK|BUILDING)\s+[A-Z0-9]+|(?:EAST|WEST|NORTH|SOUTH) WING)"#
+    private static let sectionHeaderPattern = #"(?:\b(?:BLOCK|WING|ZONE|BUILDING|AREA|SECTOR|HALL|LECTURE\s+THEATRES?)\b|[A-Z0-9东東西南北中]{1,2}\s*[区區座翼栋棟馆館]|阶梯教室|教学楼|办公区|实验楼)"#
     private static let decoration = CharacterSet(charactersIn: " \t\n:：|/、·•.,，。–—-[]()（）")
     private static func parts(_ pattern: String, _ text: String) -> [String] {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
@@ -165,8 +192,9 @@ enum WayfindingParser {
         }
     }
     private static func level(_ match: String) -> String? {
-        if match == "GF" || match == "GROUND FLOOR" { return "GF" }
-        if match == "LG" || match == "LOWER GROUND FLOOR" { return "LG" }
+        let compact = match.filter { !$0.isWhitespace }
+        if compact == "GF" || compact == "GROUNDFLOOR" || compact == "LEVELG" || compact == "FLOORG" || compact == "G层" || compact == "G楼" || compact == "G層" || compact == "G樓" { return "GF" }
+        if compact == "LG" || compact == "LOWERGROUNDFLOOR" || compact == "LEVELLG" || compact == "FLOORLG" { return "LG" }
         let chinese = ["零":0,"一":1,"二":2,"两":2,"兩":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9]
         let word = match.filter { chinese[String($0)] != nil || $0 == "十" }
         let number: Int?
@@ -192,6 +220,39 @@ enum WayfindingParser {
     private struct Row {
         var text: String
         let column: Int
+        var bounds: CGRect
+    }
+
+    private static func isSectionHeader(_ row: String) -> Bool {
+        guard SignParser.distinctRoomCodes(in: [row]).isEmpty else { return false }
+        let hasFacility = Facility.allCases.contains { f in f.aliases.contains { row.contains($0) } }
+        guard !hasFacility else { return false }
+        if has(sectionHeaderPattern, row) { return true }
+        // Arrow paired with an explicit zone/block letter (e.g. "←B", "←D", "←BW", "D→") — NEVER a bare arrow alone!
+        return has(#"^(?:[←→↑↓⬅➡⬆⬇]\s*[A-Z]{1,2}|[A-Z]{1,2}\s*[←→↑↓⬅➡⬆⬇])$"#, row.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// Recover a graphical/low-confidence Unicode arrow (`←`/`→`/`↑`) fused onto a bold section banner
+    /// (e.g., `BLOCK` at conf 1.00 paired with `←B区` at conf 0.30 on the same banner line).
+    private static func weakSectionArrow(for row: Row, in lines: [SignLine]) -> SignArrow? {
+        guard !row.bounds.isEmpty else { return nil }
+        let glyphArrows: [(String, SignArrow)] = [
+            ("←", .left), ("⬅", .left), ("⇦", .left),
+            ("→", .right), ("➡", .right), ("⇨", .right),
+            ("↑", .ahead), ("⬆", .ahead), ("⇧", .ahead),
+            ("↓", .down), ("⬇", .down), ("⇩", .down)
+        ]
+        var found: Set<SignArrow> = []
+        for line in lines where line.confidence >= 0.25 && !line.bounds.isEmpty {
+            let yOverlap = min(line.bounds.maxY, row.bounds.maxY + 0.04) - max(line.bounds.minY, row.bounds.minY - 0.04)
+            guard yOverlap > 0 else { continue }
+            let xGap = max(0, max(line.bounds.minX - row.bounds.maxX, row.bounds.minX - line.bounds.maxX))
+            guard xGap <= 0.28 else { continue }
+            for (glyph, arrow) in glyphArrows where line.text.contains(glyph) {
+                found.insert(arrow)
+            }
+        }
+        return found.count == 1 ? found.first : nil
     }
 
     /// Repeated stacks of floor headings reveal separate directory columns, even
@@ -212,8 +273,8 @@ enum WayfindingParser {
         return centers.count >= 2 ? centers : []
     }
 
-    private static func rows(_ lines: [SignLine]) -> [Row] {
-        let strong = lines.filter { $0.confidence >= 0.65 }.map { SignLine(SignParser.normalize($0.text), confidence: $0.confidence, bounds: $0.bounds) }
+    private static func rows(_ lines: [SignLine], minConfidence: Float = 0.65) -> [Row] {
+        let strong = lines.filter { $0.confidence >= minConfidence }.map { SignLine(SignParser.normalize($0.text), confidence: $0.confidence, bounds: $0.bounds) }
         let centers = headingCenters(strong)
         let columns = Dictionary(grouping: strong) { line -> Int in
             guard !line.bounds.isEmpty, let nearest = centers.indices.min(by: {
@@ -233,19 +294,33 @@ enum WayfindingParser {
                 var result: [Row] = []
                 var last: SignLine?
                 for item in group.sorted(by: { $0.bounds.minX < $1.bounds.minX }) {
-                    if let last, item.bounds.minX - last.bounds.maxX < 0.27 { result[result.count-1].text += " " + item.text }
-                    else { result.append(Row(text: item.text, column: column)) }
+                    if let last, item.bounds.minX - last.bounds.maxX < 0.27 {
+                        result[result.count - 1].text += " " + item.text
+                        if !item.bounds.isEmpty {
+                            result[result.count - 1].bounds = result[result.count - 1].bounds.isEmpty
+                                ? item.bounds
+                                : result[result.count - 1].bounds.union(item.bounds)
+                        }
+                    } else {
+                        result.append(Row(text: item.text, column: column, bounds: item.bounds))
+                    }
                     last = item
                 }
                 return result
             }
         }
     }
-    private static func matches(_ row: String, destination: Destination) -> Bool {
+    private static func matches(_ row: String, destination: Destination, flexiblePrefix: Bool = false) -> Bool {
         switch destination {
-        case .room:
-            let read = SignParser.analyze([SignLine(label(row))], for: destination)
-            return [.target, .directory, .mention, .range].contains(read.kind)
+        case .room(let wanted):
+            let cleaned = label(row)
+            let read = SignParser.analyze([SignLine(cleaned)], for: destination)
+            if [.target, .directory, .mention, .range].contains(read.kind) { return true }
+            guard flexiblePrefix else { return false }
+            if SignParser.distinctRoomCodes(in: [cleaned]).contains(where: { SignParser.roomCodeMatchesFlexible($0, target: wanted) }) {
+                return true
+            }
+            return SignParser.extractRoomRanges(in: cleaned, arrow: nil, for: destination, flexiblePrefix: true).contains(where: \.containsTarget)
         case .named(let name):
             let cleaned = label(row)
             let landmarkRemoved = strip(landmarkPattern, cleaned).trimmingCharacters(in: decoration)
@@ -268,26 +343,92 @@ enum WayfindingParser {
            zip(candidate, query).filter({ $0 != $1 }).count == 1 { return visible }
         return nil
     }
-    static func isPlate(_ row: String, for target: Destination) -> Bool {
+    private static func isSharedSlashDoorPlaque(_ row: String, for wanted: String) -> Bool {
+        let trimmed = SignParser.normalize(row).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.range(of: #"^(?:(?:ROOM|CLASSROOM|RM\.?|教室)\s*[-:：]?\s*)?[A-Z]{0,3}[0-9]{2,4}[A-Z]?\s*/\s*[A-Z]{0,3}[0-9]{2,4}[A-Z]?$"#, options: .regularExpression) != nil else {
+            return false
+        }
+        let codes = Array(SignParser.distinctRoomCodes(in: [trimmed]))
+        guard codes.count == 2,
+              codes.contains(where: { SignParser.roomCodeMatchesFlexible($0, target: wanted) }),
+              let p0 = SignParser.roomParts(codes[0]),
+              let p1 = SignParser.roomParts(codes[1]),
+              p0.prefix == p1.prefix,
+              abs(p0.number - p1.number) <= 6 else { return false }
+        return true
+    }
+
+    static func isPlate(_ row: String, for target: Destination, flexiblePrefix: Bool = false) -> Bool {
         switch target {
-        case .room: return SignParser.analyze([SignLine(row)], for: target).kind == .target
+        case .room(let wanted):
+            if SignParser.analyze([SignLine(row)], for: target).kind == .target { return true }
+            guard flexiblePrefix else { return false }
+            if isSharedSlashDoorPlaque(row, for: wanted) { return true }
+            let codes = SignParser.distinctRoomCodes(in: [row])
+            guard codes.count == 1, let only = codes.first, SignParser.roomCodeMatchesFlexible(only, target: wanted) else { return false }
+            return SignParser.analyze([SignLine(row)], for: .room(only)).kind == .target
         case .named(let name): return names(on: row).contains { sameName($0, name) }
         case .facility(let facility): return names(on: row).contains { item in facility.aliases.contains { sameName($0, item) } }
         }
     }
-    static func read(_ frame: FrameResult, for target: Destination, landmark: String? = nil) -> WayfindingSigns {
-        read(frame, for: target, landmark: landmark, directory: false)
+    static func read(_ frame: FrameResult, for target: Destination, landmark: String? = nil, offlineRelaxed: Bool = false) -> WayfindingSigns {
+        read(frame, for: target, landmark: landmark, directory: false, offlineRelaxed: offlineRelaxed)
     }
 
-    private static func read(_ frame: FrameResult, for target: Destination, landmark: String?, directory: Bool) -> WayfindingSigns {
-        let layout = rows(frame.lines)
+    private static func read(_ rawFrame: FrameResult, for target: Destination, landmark: String?, directory: Bool, offlineRelaxed: Bool = false) -> WayfindingSigns {
+        if offlineRelaxed && !directory && SignParser.isPredominantlyPosterFrame(rawFrame.lines, for: target) {
+            return WayfindingSigns()
+        }
+        let explicitTargetRoom: String? = {
+            if case .room(let c) = target { return c }
+            return nil
+        }()
+        let repairedLines: [SignLine] = offlineRelaxed
+            ? rawFrame.lines.compactMap { line in
+                guard !SignParser.isNoiseOrPosterLine(line.text) else { return nil }
+                let fixed = SignParser.repairOfflineOCRText(line.text, for: target)
+                guard !fixed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return SignLine(fixed, confidence: line.confidence, bounds: line.bounds)
+            }
+            : rawFrame.lines
+        let frame = offlineRelaxed
+            ? FrameResult(lines: repairedLines, reading: SignParser.analyze(repairedLines, for: target), scene: rawFrame.scene)
+            : rawFrame
+        let minRowConf: Float = offlineRelaxed ? 0.46 : 0.65
+        let layout = rows(frame.lines, minConfidence: minRowConf)
         let ordered = layout.map(\.text)
         let context = frame.lines.filter { $0.confidence >= 0.45 }.map(\.text).joined(separator: " ")
+        let weakContext = frame.lines.filter { $0.confidence >= 0.30 }.map(\.text).joined(separator: " ")
         var result = WayfindingSigns()
         result.restricted = isRestriction(context)
         let headings = ordered.filter { isFloorPlate($0) && !has(herePattern, $0) }
         let hasFloorGroups = Set(headings.flatMap(floorTokens)).count >= 2 && headings.count < ordered.count
-        result.signboard = directory || has(boardPattern, SignParser.normalize(context)) || hasFloorGroups
+        let normWeakContext = SignParser.normalize(weakContext)
+        let weakRoomLines = frame.lines.filter { $0.confidence >= 0.36 && !SignParser.isNoiseOrPosterLine($0.text) }
+        let allWeakRooms = offlineRelaxed
+            ? SignParser.plausibleWayfindingRoomCodes(in: weakRoomLines.map(\.text), keeping: explicitTargetRoom)
+            : SignParser.distinctRoomCodes(in: weakRoomLines.map(\.text))
+        let rowsWithRoomsCount = layout.filter {
+            !(offlineRelaxed
+                ? SignParser.plausibleWayfindingRoomCodes(in: [$0.text], keeping: explicitTargetRoom)
+                : SignParser.distinctRoomCodes(in: [$0.text])).isEmpty
+        }.count
+        let hasAnyRoomRange = weakRoomLines.contains {
+            !SignParser.extractRoomRanges(in: $0.text, arrow: nil, for: target, flexiblePrefix: true).isEmpty
+        }
+        let hasDirectoryCategory = has(
+            #"\b(?:DEPARTMENT|STAFF|OFFICES?|LABORATOR|LECTURE|THEAT[R]?E|THEALRE|TEACHING\s+SPACE|LEARNING\s*&\s*TEACHING|WATER\s+SUPPLY|CLASSROOMS)\b|办公室|实验室|系|学院|阶梯教室|教学空间|饮水处"#,
+            normWeakContext
+        )
+        // A dual-code door plaque printing the SAME room number in old+new formats (e.g. `B363` + `SB363`) has 1 physical room, not 2!
+        let distinctPhysicalRoomNumbers = Set(allWeakRooms.compactMap { SignParser.roomParts($0)?.number })
+        let hasMultiRoomDirectory = offlineRelaxed && (
+            distinctPhysicalRoomNumbers.count >= 3
+            || hasAnyRoomRange
+            || (distinctPhysicalRoomNumbers.count >= 2 && (rowsWithRoomsCount >= 2 || hasDirectoryCategory))
+        )
+        result.isFloorMap = has(floorMapPattern, normWeakContext)
+        result.signboard = directory || result.isFloorMap || has(boardPattern, normWeakContext) || hasFloorGroups || hasMultiRoomDirectory
         let here = ordered.filter { has(herePattern, $0) }.flatMap { floorTokens($0) }
         // A floor heading on a directory describes entries. A standalone landing sign can update location.
         if Set(here).count == 1 { result.currentLevel = here.first }
@@ -295,13 +436,55 @@ enum WayfindingParser {
             let floors = Set(ordered.flatMap(floorTokens))
             if floors.count == 1 { result.currentLevel = floors.first }
         }
+        // Single-floor overview / directory / building-header signs (e.g. "LEVEL G · DIRECTORY", "BS · LEVEL G", "GF · BSG01-BSG34").
+        let allBoardFloors = Set(ordered.flatMap(floorTokens))
+        if allBoardFloors.count == 1, let singleFloor = allBoardFloors.first,
+           (result.signboard || result.currentLevel != nil || !ordered.filter(isFloorPlate).isEmpty) {
+            result.overviewLevel = singleFloor
+        }
         var headers: [Int: String] = [:]
+        struct SectionHeaderArrow {
+            let arrow: SignArrow
+            let bounds: CGRect
+        }
+        var sectionArrows: [Int: [SectionHeaderArrow]] = [:]
+        func horizontallyAligned(_ rowBounds: CGRect, with headerBounds: CGRect) -> Bool {
+            if rowBounds.isEmpty || headerBounds.isEmpty { return true }
+            if headerBounds.width >= 0.52 { return true }
+            let xOverlap = min(rowBounds.maxX, headerBounds.maxX) - max(rowBounds.minX, headerBounds.minX)
+            return xOverlap > -0.06 || abs(rowBounds.midX - headerBounds.midX) <= 0.26
+        }
         var entries: [RouteSite] = [], isPlateCandidate = false, conflict = false
+        var matchedTargetBounds: [CGRect] = []
         var portals: [String: Set<SignArrow>] = [:]
         var transportRows: [(String, SignArrow?)] = [], landmarkDirections: Set<SignArrow> = []
         for item in layout {
             let row = item.text
             let levels = floorTokens(row), directions = arrows(row)
+            if isFloorPlate(row) {
+                sectionArrows[item.column] = []
+            } else if isSectionHeader(row) {
+                var list = sectionArrows[item.column] ?? []
+                if directions.count == 1, let dir = directions.first {
+                    list.removeAll { horizontallyAligned(item.bounds, with: $0.bounds) }
+                    list.append(SectionHeaderArrow(arrow: dir, bounds: item.bounds))
+                } else if directions.isEmpty, let weakDir = weakSectionArrow(for: item, in: frame.lines) {
+                    list.removeAll { horizontallyAligned(item.bounds, with: $0.bounds) }
+                    list.append(SectionHeaderArrow(arrow: weakDir, bounds: item.bounds))
+                } else if directions.count > 1 {
+                    list.removeAll { horizontallyAligned(item.bounds, with: $0.bounds) }
+                }
+                sectionArrows[item.column] = list
+            }
+            let inheritedArrow = sectionArrows[item.column]?.last(where: { horizontallyAligned(item.bounds, with: $0.bounds) })?.arrow
+            let effectiveArrow: SignArrow? = directions.count == 1
+                ? directions.first
+                : (directions.isEmpty ? inheritedArrow : nil)
+            if directions.count <= 1 {
+                for clue in SignParser.extractRoomRanges(in: row, arrow: effectiveArrow, for: target, flexiblePrefix: offlineRelaxed) {
+                    if !result.roomRanges.contains(clue) { result.roomRanges.append(clue) }
+                }
+            }
             if result.signboard, isFloorPlate(row), !has(herePattern, row) { headers[item.column] = levels.count == 1 ? levels.first : nil; continue }
             let header = item.column >= 0 ? headers[item.column] : nil
             if has(herePattern, row) { continue }
@@ -310,13 +493,17 @@ enum WayfindingParser {
                 let name = has(#"\bENTRANCE\b|入口|正门|正門"#, trimmed) ? "入口" : (has(#"\bEXIT\b|出口"#, trimmed) ? "出口" : nil)
                 if let name { portals[name, default: []].formUnion(directions) }
             }
-            if matches(row, destination: target) {
+            if matches(row, destination: target, flexiblePrefix: offlineRelaxed) {
                 if directions.count > 1 || levels.count > 1 { conflict = true }
                 let zone = parts(landmarkPattern, row).first.flatMap { key($0) == key(target.text) ? nil : $0 }
-                entries.append(RouteSite(level: levels.first ?? header, landmark: zone, arrow: directions.first))
-                isPlateCandidate = isPlateCandidate || isPlate(row, for: target)
+                entries.append(RouteSite(level: levels.first ?? header, landmark: zone, arrow: effectiveArrow))
+                isPlateCandidate = isPlateCandidate || isPlate(row, for: target, flexiblePrefix: offlineRelaxed)
+                if !item.bounds.isEmpty { matchedTargetBounds.append(item.bounds) }
+            } else if !isSectionHeader(row) && !directions.isEmpty {
+                // Another non-header directional item terminates only horizontally aligned preceding headers.
+                sectionArrows[item.column]?.removeAll { horizontallyAligned(item.bounds, with: $0.bounds) }
             }
-            if result.signboard, !has(boardPattern,row), !matches(row, destination: target),
+            if result.signboard, !has(boardPattern,row), !matches(row, destination: target, flexiblePrefix: offlineRelaxed),
                let name = similar(row, to: target), levels.count <= 1, directions.count <= 1 {
                 let choice = RouteChoice(name: name, site: RouteSite(level: levels.first ?? header, landmark: parts(landmarkPattern,row).first, arrow: directions.first))
                 if !result.choices.contains(choice), result.choices.count < 5 { result.choices.append(choice) }
@@ -327,12 +514,98 @@ enum WayfindingParser {
                 if transfers.count == 1, let transfer = transfers.first { transportRows.append((transfer, directions.first)) }
             }
         }
+        let targetUnionBounds: CGRect? = matchedTargetBounds.isEmpty ? nil : matchedTargetBounds.dropFirst().reduce(matchedTargetBounds[0]) { $0.union($1) }
+        if offlineRelaxed, let u = targetUnionBounds, !u.isEmpty {
+            let box = ImageBox(
+                max(0, min(1, Double(u.minX))),
+                max(0, min(1, 1.0 - Double(u.maxY))),
+                max(0, min(1, Double(u.maxX))),
+                max(0, min(1, 1.0 - Double(u.minY)))
+            )
+            if box.valid { result.targetBox = box }
+        }
         if conflict || Set(entries).count > 1 { result.target = .ambiguous }
         else if let site = entries.first {
-            let extra = ordered.filter { !isPlate($0, for: target) && !["ROOM","CLASSROOM","教室"].contains($0) }
+            let extra = ordered.filter { !isPlate($0, for: target, flexiblePrefix: offlineRelaxed) && !["ROOM","CLASSROOM","教室"].contains($0) }
             let lowContext = frame.lines.contains { $0.confidence >= 0.45 && $0.confidence < 0.65 && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-            if isPlateCandidate && extra.isEmpty && !lowContext && !result.signboard && site == RouteSite() { result.target = .plate }
-            else if !result.signboard && site == RouteSite() { result.target = .mention }
+            let minPlateConf: Float = offlineRelaxed ? 0.48 : 0.65
+            let hasConfidentTargetLine = frame.lines.contains {
+                $0.confidence >= minPlateConf && matches(SignParser.normalize($0.text), destination: target, flexiblePrefix: offlineRelaxed)
+            }
+            let cleanSharedSlashPlaque: Bool = {
+                guard offlineRelaxed, !result.signboard, !result.restricted, site == RouteSite(),
+                      case .room(let code) = target, rowsWithRoomsCount == 1, allWeakRooms.count == 2 else { return false }
+                return ordered.contains { isSharedSlashDoorPlaque($0, for: code) }
+                    && !has(#"[←→↑↓⬅➡⬆⬇]|\b(?:BLOCK|WING|LEVEL|FLOOR)\b"#, normWeakContext)
+            }()
+            let localPlaqueClean: Bool = {
+                guard offlineRelaxed, isPlateCandidate, hasConfidentTargetLine, !result.restricted, site == RouteSite() else { return false }
+                let isCompactIsolatedTarget = targetUnionBounds.map { !$0.isEmpty && $0.width <= 0.28 && $0.height <= 0.22 } ?? false
+                guard !result.signboard || isCompactIsolatedTarget else { return false }
+                let localArea = targetUnionBounds.map { $0.insetBy(dx: -0.16, dy: -0.14) } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+                let nearbyLines = frame.lines.filter {
+                    guard $0.confidence >= 0.35 else { return false }
+                    if $0.bounds.isEmpty || targetUnionBounds == nil { return true }
+                    return localArea.intersects($0.bounds)
+                }
+                let localJoined = SignParser.normalize(nearbyLines.map(\.text).joined(separator: " "))
+                if has(#"[←→↑↓⬅➡⬆⬇]|\b(?:BLOCK|WING|LEVEL|FLOOR)\b"#, localJoined) { return false }
+                if has(boardPattern, localJoined) || has(floorMapPattern, localJoined) || has(hasDirectoryCategory ? #"\b(?:DEPARTMENT|STAFF|OFFICES?|LABORATOR|LECTURE|CLASSROOMS)\b|办公室|实验室|阶梯教室"# : "$^", localJoined) { return false }
+                if has(nonPlateNoticePattern, localJoined) || SignParser.isEquipmentLabel(localJoined) || isRestriction(localJoined) { return false }
+                switch target {
+                case .facility:
+                    return !result.signboard
+                case .room(let code):
+                    if cleanSharedSlashPlaque { return true }
+                    let localRooms = SignParser.plausibleWayfindingRoomCodes(in: nearbyLines.map(\.text), keeping: code)
+                    return !localRooms.isEmpty && localRooms.allSatisfy { SignParser.roomCodeMatchesFlexible($0, target: code) }
+                case .named:
+                    return false
+                }
+            }()
+            let distinctOrderedRooms = offlineRelaxed
+                ? SignParser.plausibleWayfindingRoomCodes(in: ordered, keeping: explicitTargetRoom)
+                : SignParser.distinctRoomCodes(in: ordered)
+            let singleMatchingRoomInOrdered: Bool = {
+                guard case .room(let code) = target else { return false }
+                if offlineRelaxed {
+                    if cleanSharedSlashPlaque { return true }
+                    return !distinctOrderedRooms.isEmpty && distinctOrderedRooms.allSatisfy { SignParser.roomCodeMatchesFlexible($0, target: code) }
+                }
+                return distinctOrderedRooms == [code]
+            }()
+            if frame.reading.kind == .range {
+                result.target = .listed(site)
+                result.rangeEvidence = frame.reading.evidence
+            } else if let matchedRange = result.roomRanges.first(where: \.containsTarget) {
+                result.target = .listed(site)
+                result.rangeEvidence = matchedRange.text
+            } else if isPlateCandidate && hasConfidentTargetLine && extra.isEmpty && !lowContext && !result.signboard && site == RouteSite() {
+                result.target = .plate
+            } else if cleanSharedSlashPlaque {
+                result.target = .plate
+            } else if localPlaqueClean && (frame.reading.kind != .directory || (targetUnionBounds != nil && !result.signboard)) {
+                result.target = .plate
+            } else if case .room(let code) = target, hasConfidentTargetLine, !result.signboard, !result.restricted, site == RouteSite(),
+                      frame.reading.kind != .directory,
+                      !has(nonPlateNoticePattern, SignParser.normalize(context)),
+                      !SignParser.isEquipmentLabel(context),
+                      context.range(of: #"[0-2]?[0-9]\s*[:：]\s*[0-5][0-9]"#, options: .regularExpression) == nil,
+                      singleMatchingRoomInOrdered,
+                      !has(#"[←→↑↓⬅➡⬆⬇]|\b(?:BLOCK|WING|LEVEL|FLOOR)\b"#, SignParser.normalize(frame.lines.filter { $0.confidence >= 0.30 }.map(\.text).joined(separator: " "))),
+                      (offlineRelaxed
+                          ? Set(SignParser.plausibleWayfindingRoomCodes(in: frame.lines.filter { $0.confidence >= 0.30 }.map(\.text), keeping: code).compactMap { SignParser.roomParts($0)?.number }).count <= 1
+                          : SignParser.distinctRoomCodes(in: frame.lines.filter { $0.confidence >= 0.30 }.map(\.text)).count <= 1),
+                      (printedRoomPair(in: frame.lines.filter { $0.confidence >= 0.65 }).map {
+                          sameInscription($0.number.text, code) || (offlineRelaxed && SignParser.roomCodeMatchesFlexible($0.number.text, target: code))
+                       } == true
+                       || (isPlateCandidate && extra.count <= 3 && extra.allSatisfy { row in
+                           row.count <= 36 && row.rangeOfCharacter(from: .decimalDigits) == nil
+                               && arrows(row).isEmpty && !has(boardPattern, row) && !has(nonPlateNoticePattern, row)
+                               && !isRestriction(row) && floorTokens(row).isEmpty
+                       })) {
+                result.target = .plate
+            } else if !result.signboard && site == RouteSite() { result.target = .mention }
             else { result.target = .listed(site) }
         }
         if result.target == .ambiguous, !conflict {
@@ -341,37 +614,147 @@ enum WayfindingParser {
                 if !choices.contains(choice) { choices.append(choice) }
             }
         } else if result.target != nil { result.choices = [] }
-        if result.target == nil, case .room = target, frame.reading.kind == .range { result.target = .listed(RouteSite()) }
+        if result.target == nil, case .room = target, frame.reading.kind == .range {
+            result.target = .listed(RouteSite())
+            result.rangeEvidence = frame.reading.evidence
+        } else if result.target == nil, case .room = target, let matchedRange = result.roomRanges.first(where: \.containsTarget) {
+            result.target = .listed(RouteSite(arrow: matchedRange.arrow))
+            result.rangeEvidence = matchedRange.text
+        }
         if result.target == nil, frame.reading.kind == .directory { result.target = .mention }
-        // A directory with a highlighted row read below threshold must never be promoted to a local plate.
-        if result.target == .plate && frame.reading.kind == .directory { result.target = .mention }
+        // A directory with a highlighted row read below threshold must never be promoted to a local plate,
+        // EXCEPT a genuine standalone slash-paired double-room door plaque (e.g. `FB257/FB259`) with zero directory clues!
+        let allowSlashDoorPlate: Bool = {
+            guard offlineRelaxed, !result.signboard, case .room(let code) = target else { return false }
+            if rowsWithRoomsCount == 1, allWeakRooms.count == 2, ordered.contains(where: { isSharedSlashDoorPlaque($0, for: code) }) {
+                return true
+            }
+            // Dual-code door plaque printing the SAME room number in old+new formats (`B363` + `SB363`).
+            return !allWeakRooms.isEmpty && allWeakRooms.allSatisfy { SignParser.roomCodeMatchesFlexible($0, target: code) }
+        }()
+        if result.target == .plate && frame.reading.kind == .directory && !allowSlashDoorPlate { result.target = .mention }
         if landmarkDirections.count == 1 { result.onward = landmarkDirections.first }
         if let chosen = transportRows.first(where: { $0.0 == "电梯" }) ?? transportRows.first,
            !(result.signboard && chosen.1 == nil), Set(transportRows.filter { $0.0 == chosen.0 }.map(\.1)).count == 1 {
             result.transfer = chosen.0; result.transferArrow = chosen.1
         }
         if !result.signboard, result.currentLevel == nil, !ordered.isEmpty,
+           !SignParser.isEquipmentLabel(context), !SignParser.isNoiseOrPosterLine(context),
+           !has(#"[←→↑↓⬅➡⬆⬇]|\b(?:LEVEL|FLOOR|BLOCK|WING)\b"#, SignParser.normalize(weakContext)),
+           (offlineRelaxed
+               ? Set(SignParser.plausibleWayfindingRoomCodes(in: frame.lines.filter { $0.confidence >= 0.30 }.map(\.text)).compactMap { SignParser.roomParts($0)?.number }).count <= 1
+               : SignParser.distinctRoomCodes(in: frame.lines.filter { $0.confidence >= 0.30 }.map(\.text)).count <= 1),
            ordered.allSatisfy({ ["ROOM","CLASSROOM","教室"].contains($0) || SignParser.analyze([SignLine($0)], for: .room("00000")).kind == .neighbor }),
            ordered.compactMap({ row -> String? in
                let reading = SignParser.analyze([SignLine(row)], for: .room("00000")); return reading.kind == .neighbor ? reading.evidence : nil
-           }).count == 1 {
-            result.nearbyRoom = ordered.map { SignParser.analyze([SignLine($0)], for: .room("00000")) }.first { $0.kind == .neighbor }?.evidence
+           }).count >= 1 {
+            let candidate = ordered.map { SignParser.analyze([SignLine($0)], for: .room("00000")) }.first { $0.kind == .neighbor }?.evidence
+            if let candidate, (!offlineRelaxed || !SignParser.plausibleWayfindingRoomCodes(in: [candidate], keeping: explicitTargetRoom).isEmpty) {
+                if case .room(let wanted) = target, (offlineRelaxed ? SignParser.roomCodeMatchesFlexible(candidate, target: wanted) : (candidate == wanted)) {
+                    // Target room already handled above; never record target itself as nearbyRoom!
+                } else {
+                    result.nearbyRoom = candidate
+                }
+            }
         }
-        // Some campus plaques include booking instructions and a second, explicitly labelled room code.
-        // Preserve that local inscription without treating it as a room/corridor classification.
-        if result.nearbyRoom == nil, result.target == nil, !result.signboard, !result.restricted {
-            let lines = frame.lines.filter { $0.confidence >= 0.78 }.map { SignParser.normalize($0.text).filter { !$0.isWhitespace } }
+        // Real campus plaques pair a room code with its room function title (e.g. "SB323 / Storeroom", "BSG35 / Stationery Room"),
+        // a dual campus tag ("B363 / SB3MW1"), a slash double-door ("FB257/FB259"), or a QR booking caption ("ROOM - BSG33").
+        if result.nearbyRoom == nil, result.target == nil, !result.signboard, !SignParser.isEquipmentLabel(context), !SignParser.isNoiseOrPosterLine(context) {
+            let minPlaqueConf: Float = offlineRelaxed ? 0.45 : 0.78
+            let lines = frame.lines.filter { $0.confidence >= minPlaqueConf }.map { SignParser.normalize($0.text).filter { !$0.isWhitespace } }
             let headers = ["ROOM-", "ROOM:", "教室:", "房间:", "房間:"]
             let named = Set(lines.compactMap { line -> String? in
                 guard let header = headers.first(where: line.hasPrefix) else { return nil }
                 let code = String(line.dropFirst(header.count))
                 return code.first?.isLetter == true && code.range(of: #"^[A-Z]{1,3}[0-9]{1,5}[A-Z]{0,2}$"#, options: .regularExpression) != nil ? code : nil
             })
-            let standalone = Set(lines.filter { $0.range(of: #"^[A-Z]{1,3}[0-9]{1,5}[A-Z]{0,2}$"#, options: .regularExpression) != nil })
-            if named.count == 1, named == standalone { result.nearbyRoom = named.first }
+            let standalonePattern = offlineRelaxed ? #"^[A-Z]{0,3}[0-9]{2,5}[A-Z]{0,2}$"# : #"^[A-Z]{1,3}[0-9]{1,5}[A-Z]{0,2}$"#
+            let standalone = Set(lines.filter { $0.range(of: standalonePattern, options: .regularExpression) != nil })
+            if !result.restricted, named.count == 1, named == standalone {
+                result.nearbyRoom = named.first
+            } else if case .room(let wanted) = target,
+                      let wantedParts = SignParser.roomParts(wanted),
+                      frame.reading.kind != .range,
+                      !has(#"自习|海报|培训|讲座|\b(?:SELF[- ]?STUDY|POSTER|TRAINING|EVENT)\b"#, SignParser.normalize(context)),
+                      !has(#"[←→↑↓⬅➡⬆⬇]|\b(?:LEVEL|FLOOR|BLOCK|WING)\b"#, SignParser.normalize(weakContext)) {
+                let allPlausibleWeak = offlineRelaxed
+                    ? SignParser.plausibleWayfindingRoomCodes(in: frame.lines.filter { $0.confidence >= 0.30 }.map(\.text), keeping: wanted)
+                    : SignParser.distinctRoomCodes(in: frame.lines.filter { $0.confidence >= 0.30 }.map(\.text))
+                let distinctWeakNumbers = Set(allPlausibleWeak.compactMap { SignParser.roomParts($0)?.number })
+                let isSharedNeighborDoor: Bool = {
+                    guard offlineRelaxed, rowsWithRoomsCount == 1, distinctWeakNumbers.count == 2 else { return false }
+                    return ordered.contains { row in
+                        row.range(of: #"^[A-Z]{0,3}[0-9]{2,4}[A-Z]?\s*/\s*[A-Z]{0,3}[0-9]{2,4}[A-Z]?$"#, options: .regularExpression) != nil
+                    }
+                }()
+                if (offlineRelaxed ? (distinctWeakNumbers.count <= 1 || isSharedNeighborDoor) : allPlausibleWeak.count <= 1) {
+                    let orderedCodes = (offlineRelaxed
+                        ? SignParser.plausibleWayfindingRoomCodes(in: ordered, keeping: wanted)
+                        : SignParser.distinctRoomCodes(in: ordered)
+                    ).filter {
+                        !(offlineRelaxed ? SignParser.roomCodeMatchesFlexible($0, target: wanted) : ($0 == wanted))
+                    }.sorted()
+                    // Prefer the prefixed form (e.g. `SB363` over `363`) when dual-code or slash-paired.
+                    let chosenCandidate = orderedCodes.max(by: { $0.count < $1.count })
+                    if (offlineRelaxed ? (!orderedCodes.isEmpty && (distinctWeakNumbers.count <= 1 || isSharedNeighborDoor)) : (orderedCodes.count == 1)),
+                       let candidate = chosenCandidate,
+                       let parts = SignParser.roomParts(candidate) {
+                        if offlineRelaxed {
+                            let crossBlockValid = !parts.prefix.isEmpty && parts.number >= 100 && SignParser.isPlausibleBuildingPrefix(parts.prefix)
+                            let validPlaqueToken = standalone.contains(candidate) || crossBlockValid || isSharedNeighborDoor
+                            let sameDigitClass = parts.prefix.isEmpty == wantedParts.prefix.isEmpty || (parts.number >= 100 && wantedParts.number >= 100)
+                            if validPlaqueToken && sameDigitClass && (crossBlockValid || SignParser.compatibleRoomPrefix(parts.prefix, wantedParts.prefix, allowUnprefixed: true)) {
+                                result.nearbyRoom = candidate
+                            }
+                        } else if standalone.contains(candidate),
+                                  (!wantedParts.prefix.isEmpty && parts.prefix == wantedParts.prefix) || (named == [candidate]) {
+                            result.nearbyRoom = candidate
+                        }
+                    }
+                }
+            }
+        }
+        if offlineRelaxed, result.target == nil, case .facility(let wanted) = target,
+           wanted == .mensRestroom || wanted == .womensRestroom {
+            let opposite: Facility = wanted == .mensRestroom ? .womensRestroom : .mensRestroom
+            if ordered.contains(where: { matches($0, destination: .facility(opposite)) }) {
+                result.oppositeFacility = opposite
+            }
         }
         if !result.signboard, portals.count == 1, let (name, directions) = portals.first, directions.count <= 1 {
             result.portal = name; result.portalArrow = directions.first
+        }
+        // Cross-block directional board matching (e.g. "← Block D" / "D区 →" / "SD →" when looking for SD305).
+        if result.target == nil, case .room(let wanted) = target {
+            let block = SignParser.buildingBlock(forRoom: wanted)
+            let letter = SignParser.blockLetter(forRoom: wanted)
+            for line in frame.lines where line.confidence >= 0.30 && !SignParser.isNoiseOrPosterLine(line.text) {
+                let norm = SignParser.normalize(line.text)
+                let lineArrows = arrows(norm)
+                guard lineArrows.count == 1, let arrow = lineArrows.first else { continue }
+                let matchesLetter = letter.map { l in
+                    let trimmed = norm.trimmingCharacters(in: .whitespaces)
+                    return has(#"\b(?:BLOCK|WING|BLDG|BUILDING|ZONE)\s*\#(l)\b|\b\#(l)\s*(?:BLOCK|WING|BLDG|BUILDING|ZONE)\b|\#(l)\s*(?:区|區|栋|棟|座|楼|樓)"#, norm)
+                        || has(#"^(?:[←→↑↓⬅➡⬆⬇]\s*\#(l)|\#(l)\s*[←→↑↓⬅➡⬆⬇])$"#, trimmed)
+                } ?? false
+                let matchesBlock = block.map { b in
+                    b.count >= 2 && has(#"\b\#(b)\b(?:\s*(?:BLOCK|WING|BUILDING|区|區|楼|樓))?"#, norm)
+                } ?? false
+                if matchesLetter || matchesBlock {
+                    result.blockHintLabel = letter.map { "Block \($0)（\(block ?? $0)区）" } ?? (block ?? wanted)
+                    result.blockHintArrow = arrow
+                    break
+                }
+            }
+            if offlineRelaxed, result.blockHintArrow == nil {
+                for line in frame.lines where line.confidence >= 0.50 && line.bounds.height >= 0.045 {
+                    let trimmed = SignParser.normalize(line.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if ["A", "B", "C", "D"].contains(trimmed) {
+                        result.wallBlockLetter = trimmed
+                        break
+                    }
+                }
+            }
         }
         // A same-frame plaque must not hide the independent scene classification. Geometry is
         // only an image-space clue and still enters the usual confirmation/voting path.
@@ -514,7 +897,9 @@ extension WayfindingParser {
         }
         let name: String?
         switch (symbol, goal) {
-        case (.elevator, .facility(.lift)), (.exit, .facility(.exit)), (.restroom, .facility(.restroom)), (.stairs, .facility(.stairs)):
+        case (.elevator, .facility(.lift)), (.exit, .facility(.exit)), (.stairs, .facility(.stairs)),
+             (.restroom, .facility(.restroom)), (.restroom, .facility(.mensRestroom)), (.restroom, .facility(.womensRestroom)),
+             (.accessible, .facility(.accessibleRestroom)):
             name = goal.text
         case (.accessible, .named(let label)) where label.contains("无障碍") || label.contains("無障礙") || key(label) == "ACCESSIBLE": name = "无障碍"
         case (.clinic, .named(let label)) where ["诊室", "诊所", "门诊", "CLINIC"].contains(key(label)): name = "门诊"
@@ -525,7 +910,113 @@ extension WayfindingParser {
         }
         guard let name else { return nil }
         // If another facility is printed, the icon and text cannot establish one direction.
-        if Facility.allCases.contains(where: { facility in goal != .facility(facility) && SignParser.analyze(lines, for: .facility(facility)).kind != .unclear }) { arrow = nil }
+        let isGoalRestroom: Bool = { if case .facility(let f) = goal { return f.isRestroom }; return false }()
+        if Facility.allCases.contains(where: { facility in
+            guard goal != .facility(facility) else { return false }
+            if isGoalRestroom && facility.isRestroom { return false }
+            return SignParser.analyze(lines, for: .facility(facility)).kind != .unclear
+        }) { arrow = nil }
         return "牌面有\(name)图标" + (arrow.map { "，牌上箭头向\($0.words)" } ?? "") + "。"
+    }
+
+    /// Associate circular chevron badges (`(^)`, `(<)`, `(>)`, `(v)`) and standalone printed arrow glyphs
+    /// (in Vision bottom-left normalized coordinates) onto every text row belonging to their horizontal row
+    /// or vertical directory section (e.g., `4F DIRECTORY` where one left-column `(^)` or `(<)` badge heads
+    /// 3–5 rows such as `Staff Offices EB406-EB438` and `Classrooms EB470 / EB475/EB476/EB480`).
+    static func attachSectionBadgeArrows(_ lines: [SignLine], badges: [(arrow: SignArrow, bounds: CGRect)]) -> [SignLine] {
+        // Also collect standalone printed arrow tokens from OCR (e.g., boxed `[↑]` on an overhead corridor banner).
+        var allBadges = badges.filter { !$0.bounds.isEmpty }
+        let arrowGlyphMap: [(String, SignArrow)] = [
+            ("←", .left), ("⬅", .left), ("⇦", .left),
+            ("→", .right), ("➡", .right), ("⇨", .right),
+            ("↑", .ahead), ("⬆", .ahead), ("⇧", .ahead),
+            ("↓", .down), ("⬇", .down), ("⇩", .down)
+        ]
+        for line in lines where line.confidence >= 0.45 && !line.bounds.isEmpty {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count <= 2 else { continue }
+            if let (_, arrow) = arrowGlyphMap.first(where: { trimmed.contains($0.0) }) {
+                let duplicate = allBadges.contains {
+                    $0.arrow == arrow
+                        && abs($0.bounds.midX - line.bounds.midX) <= 0.05
+                        && abs($0.bounds.midY - line.bounds.midY) <= 0.05
+                }
+                if !duplicate {
+                    allBadges.append((arrow: arrow, bounds: line.bounds))
+                }
+            }
+        }
+        guard !allBadges.isEmpty else { return lines }
+
+        let headerLines = lines.filter { line in
+            guard line.confidence >= 0.45, !line.bounds.isEmpty else { return false }
+            let norm = SignParser.normalize(line.text)
+            return isFloorPlate(norm) || has(boardPattern, norm)
+        }
+
+        return lines.map { line in
+            guard line.confidence >= 0.40, !line.bounds.isEmpty,
+                  !SignParser.isNoiseOrPosterLine(line.text) else { return line }
+            let norm = SignParser.normalize(line.text)
+            // Skip floor plates, board titles, standalone arrows, or lines that already carry an arrow.
+            if !arrows(norm).isEmpty || isFloorPlate(norm) || has(boardPattern, norm) { return line }
+            let trimmed = norm.trimmingCharacters(in: decoration)
+            guard trimmed.count >= 2 else { return line }
+
+            let lb = line.bounds
+            // 1. Same-row badge directly to the left (including right-aligned room columns on 2-column directory boards!) or right of this line.
+            let sameRow = allBadges.filter { badge in
+                let bb = badge.bounds
+                let yTol = max(0.036, bb.height * 1.25, lb.height * 1.25)
+                guard abs(bb.midY - lb.midY) <= yTol else { return false }
+                let leftGap = lb.minX - bb.maxX
+                let rightGap = bb.minX - lb.maxX
+                let isLeft = leftGap >= -0.03 && leftGap <= 0.68 && !allBadges.contains { other in
+                    other.bounds != bb
+                        && abs(other.bounds.midY - lb.midY) <= yTol * 1.3
+                        && other.bounds.midX > bb.midX + 0.03
+                        && other.bounds.maxX <= lb.minX + 0.03
+                }
+                let isRight = rightGap >= -0.03 && rightGap <= 0.18
+                return isLeft || isRight
+            }
+            if let bestSameRow = sameRow.min(by: {
+                let da = min(abs(lb.minX - $0.bounds.maxX), abs($0.bounds.minX - lb.maxX))
+                let db = min(abs(lb.minX - $1.bounds.maxX), abs($1.bounds.minX - lb.maxX))
+                return da < db
+            }) {
+                return SignLine(line.text + " " + bestSameRow.arrow.rawValue, confidence: line.confidence, bounds: line.bounds)
+            }
+
+            // 2. Left-column section badge heading multiple stacked lines below it across BOTH columns of a directory board
+            // (e.g. `2F DIRECTORY` where `(>)`, `(<)`, `(^)` sit on the left and room numbers `FB296 / FB208 / FB251 / FB257/FB259` sit on the right),
+            // strictly partitioned at the next lower badge so arrows NEVER bleed into the section below!
+            let sectionCandidates = allBadges.filter { badge in
+                let bb = badge.bounds
+                let leftGap = lb.minX - bb.maxX
+                guard leftGap >= -0.03 && leftGap <= 0.68 else { return false }
+                let dy = bb.midY - lb.midY
+                guard dy >= -0.025 && dy <= 0.24 else { return false }
+                // Reject if another badge in the same left margin sits vertically between this badge and `line`!
+                let separatedByLowerBadge = allBadges.contains { other in
+                    guard other.bounds != bb else { return false }
+                    let sameMargin = abs(other.bounds.midX - bb.midX) <= 0.14 || other.bounds.maxX <= lb.minX + 0.03
+                    return sameMargin
+                        && other.bounds.midY < bb.midY - 0.022
+                        && other.bounds.midY >= lb.minY - 0.015
+                }
+                guard !separatedByLowerBadge else { return false }
+                // Reject if a floor/board header sits vertically between the badge and this row.
+                let separatedByHeader = headerLines.contains { hdr in
+                    hdr.bounds.midY < bb.midY && hdr.bounds.midY > lb.midY
+                        && abs(hdr.bounds.midX - lb.midX) <= 0.55
+                }
+                return !separatedByHeader
+            }
+            if let bestSection = sectionCandidates.min(by: { ($0.bounds.midY - lb.midY) < ($1.bounds.midY - lb.midY) }) {
+                return SignLine(line.text + " " + bestSection.arrow.rawValue, confidence: line.confidence, bounds: line.bounds)
+            }
+            return line
+        }
     }
 }

@@ -36,11 +36,11 @@ struct DoorDemoView: View {
                     Text("English").tag(GuidanceLanguage.english)
                 }.pickerStyle(.segmented).disabled(demo.listening).accessibilityIdentifier("demoLanguage")
             }
-            .navigationTitle("PathSense")
+            .navigationTitle(text("你想去哪里？", "Where to?"))
             .toolbar { helpItem }
             .navigationDestination(isPresented: navigating) {
                 page(spacing: 14) { guidance }
-                    .navigationTitle("PathSense").navigationBarTitleDisplayMode(.inline)
+                    .navigationTitle("Waytell").navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden()
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
@@ -100,8 +100,6 @@ struct DoorDemoView: View {
     }
     private var destinationEntry: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(text("你想去哪里？", "Where would you like to go?"))
-                .font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Button { editing = false; demo.dictate() } label: {
                 switch demo.dictationPhase {
                 case .idle: Label(text("说出目的地", "Say your destination"), systemImage: "mic.fill")
@@ -304,7 +302,7 @@ struct DoorDemoView: View {
         NavigationStack {
             List {
                 Section(text("开始导航", "Start navigation")) {
-                    Text(text("说出或输入目的地，也可选择常用设施。PathSense 会根据沿途的观察给出语音提示。当前版本可引导你接近能辨认的门口。", "Say or enter a destination, or choose one from the list. PathSense gives spoken guidance based on what the camera sees along the way. This version can guide you toward a recognizable doorway."))
+                    Text(text("说出或输入目的地，也可选择常用设施。Waytell 会根据沿途的观察给出语音提示。当前版本可引导你接近能辨认的门口。", "Say or enter a destination, or choose one from the list. Waytell gives spoken guidance based on what the camera sees along the way. This version can guide you toward a recognizable doorway."))
                 }
                 Section(text("听一句，做一步", "One instruction at a time")) {
                     Text(text("手机朝身体前方。识图引导会简短描述现场并给出下一步。只有听到前进一步才迈一小步，站稳后等下一次提示。", "Point the phone straight ahead. Visual guidance briefly describes the view and gives the next instruction. Take one small step only when prompted, then stand still and wait."))

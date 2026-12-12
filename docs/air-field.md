@@ -1,5 +1,7 @@
 # iPhone Air 开发与现场验收 · 2026-11-22
 
+> 历史资料，记录旧版。当前 Waytell 请参阅[项目介绍](../README.md)。
+
 ## 版本与复现
 
 本地标签 `pathsense-pre-model-disable-20261122` 指向 `4e46f61`。`main` 保留这个节点。`git log --oneline --all --decorate` 可查看历史。要同时查看旧版，可运行 `git worktree add --detach ../CPX26-baseline pathsense-pre-model-disable-20261122`。历史实验的模型、训练数据和源码仍在仓库。当前 App 用 Apple Vision 和确定性规则识别标牌。

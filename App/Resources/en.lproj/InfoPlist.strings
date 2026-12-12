@@ -1,4 +1,4 @@
-"CFBundleDisplayName" = "PathSense";
+"CFBundleDisplayName" = "Waytell";
 "NSCameraUsageDescription" = "Use the rear camera to find doors and passages and check obstacles ahead.";
 "NSMicrophoneUsageDescription" = "Listen to your destination when you tap the microphone.";
 "NSSpeechRecognitionUsageDescription" = "Turn your spoken destination into text on this iPhone.";

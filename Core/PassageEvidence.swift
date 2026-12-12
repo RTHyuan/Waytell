@@ -128,6 +128,8 @@ final class GroundAssessment {
         // Only a surface reaching the observer can establish the approach level. A landing seen
         // across an opening must not become the assumed ground beneath the camera.
         let ground = planes.filter { $0.y < p.position.y && $0.contains(p.position) }.max { $0.y < $1.y }
+        let anyFloorPlane = planes.filter { (0.85...1.95).contains(p.position.y - $0.y) }.max { $0.y < $1.y }
+        field.floorY = ground?.y ?? anyFloorPlane?.y
         if !personOK { field.reason = "人员检测暂不可用。" }
         if !(14...55).contains(p.pitchDown) { field.reason = "前方地面未进入有效视野。" }
         if let ground, let old = floorHeight, prior?.pose.id.sameWorld(p.id) == true, abs(ground.y - old) > 0.15 {

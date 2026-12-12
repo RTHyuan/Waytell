@@ -440,7 +440,17 @@ import Foundation
         if let hazard = nav.frontHazard { return nav.safetyCue(forwardOutstanding: nav.activeStep?.spokenAt != nil) ?? (hazard == .drop ? .dropAtRest : .obstacleAtRest) }
         if lastSentAudio?.0.kind == .advance || displayedStep != nil { return nil }
         if let reading = lastReading, lastSentAudio?.0.kind == .route,
-           let words = reading.words(at:p, for:route.searchTarget.text, in:nav.book) { return .init(kind:.route,text:words) }
+           let words = reading.words(at:p, for:route.searchTarget.text, in:nav.book) {
+            let cue = LocalCue(kind:.route, text:words)
+            // A freshly reread inscription can outlast its first utterance. Retain
+            // the actual capture so an interrupted Repeat can resume after a stop.
+            if reading.landmarkID == nil, [.mention, .plate].contains(displayedFacts?.target), let seen = factsSeenAt,
+               seen.id.sameWorld(p.id), (0...2.5).contains(p.time - seen.time),
+               seen.sameView(as:p, within:12), seen.position.groundDistance(p.position) <= 0.32 {
+                lastReading = .init(cue:cue, origin:seen, goal:reading.goal, landmarkID:nil)
+            }
+            return cue
+        }
         if let (cue, origin) = lastSentAudio, cue.kind != .turn && cue.kind != .stop && cue.kind != .route,
            origin.id.sameWorld(p.id), p.sameView(as:origin,within:10), p.position.groundDistance(origin.position)<0.12 { return cue }
         return nav.cue(forwardOutstanding: false).flatMap { $0.kind == .advance ? nil : $0 }
@@ -498,6 +508,13 @@ import Foundation
     @discardableResult private func useSign(at p:FramePose) -> Bool {
         guard !nav.emergency, !delivery.turnHasPriority(at: p.time), p.normal, !holdingForAccess, let id=focusedSign, let sign=nav.record(id),
               let words=sign.signReadout(at:p,target:route.searchTarget.text) else {return false}
+        // A second phrasing of the same mention can replace the plaque under the
+        // traveler's finger just before Repeat. Keep the observed words while the
+        // raised camera still faces them. A changed view or a new sign meaning wins.
+        if p.pitchDown < 0, [.mention, .plate].contains(displayedFacts?.target), sign.sign == nil,
+           let reading = lastReading, reading.landmarkID == nil, delivery.last == reading.cue,
+           reading.words(at: p, for: route.searchTarget.text, in: nav.book) != nil,
+           keepReadout(at: p) { return false }
         let reobserve=sign.bearing(at:p) == nil
         guard saidSign?.0 != id || saidSign?.1 != words || reobserve != needReobserve else {return false}
         // A new readable inscription must supersede “turn the phone”, even if geometry
@@ -589,6 +606,8 @@ import Foundation
            (record.last.time+12 >= p.time || record.bearing(at:p) == nil), useSign(at:p) { return }
         guard var cue=next else {return}
         if (cue.kind == .scan || cue.kind == .wait), keepReadout(at:p) { return }
+        if p.pitchDown < 0, cue.kind == .turn || cue.kind == .face,
+           [.mention, .plate].contains(displayedFacts?.target), keepReadout(at:p) { return }
         if cue.kind == .turn, nav.waypoint == modelTurn?.1, let (reply,id)=modelTurn,
            let bearing=nav.record(id)?.bearing(at:p), let words=reply.turnSpeech(error:bearing),
            cue.text.hasPrefix(bearing<0 ? "向左" : "向右") {cue.text=words}

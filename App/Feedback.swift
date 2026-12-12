@@ -54,6 +54,18 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
             voice = nil
         }
     }
+    var speechRate: Float = 0.48
+    /// When true, keeps AVAudioSession active across consecutive navigation utterances instead of
+    /// repeatedly tearing down and re-activating audio between sentences (eliminates iOS TTS clipping/stalls).
+    var keepAudioSessionActive = false {
+        didSet {
+            if !keepAudioSessionActive && !isBusy {
+                releaseAudio()
+            }
+        }
+    }
+    /// Real audio engine lifecycle telemetry `(category, detail)` for device logs & debugging.
+    var onAudioLifecycle: ((String, String) -> Void)?
     private var synthesizer = AVSpeechSynthesizer()
     private let audio = AVAudioSession.sharedInstance()
     private var startImpact: UIImpactFeedbackGenerator?
@@ -64,12 +76,14 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
     var onSpeech: ((String,TimeInterval,Bool) -> Void)?
     private var light: UIImpactFeedbackGenerator?, doublePulse: Task<Void,Never>?
     private var notification: UINotificationFeedbackGenerator?
+    private weak var attachedHapticView: UIView?
     private var voice: AVSpeechSynthesisVoice?
     private var ownsAudio = false
     private var speaking: AVSpeechUtterance?
     private var announcement: String?
     private struct Line {
         let text: String
+        let haptic: NavigationHaptic?
         let valid: (() -> Bool)?
         var current: Bool { valid?() ?? true }
     }
@@ -243,48 +257,78 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(announcementEnded(_:)), name: UIAccessibility.announcementDidFinishNotification, object: nil)
         center.addObserver(self, selector: #selector(voiceOverChanged), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(audioSessionDeactivated(_:)), name: AVAudioSession.didBecomeInactiveNotification, object: audio)
     }
 
     fileprivate func attachHaptics(to view: UIView) {
+        if attachedHapticView === view, startImpact != nil, guidanceImpact != nil, notification != nil {
+            return
+        }
+        attachedHapticView = view
         startImpact = UIImpactFeedbackGenerator(style: .medium, view: view)
         guidanceImpact = UIImpactFeedbackGenerator(style: .heavy, view: view)
-        light = UIImpactFeedbackGenerator(style: .light, view:view)
+        light = UIImpactFeedbackGenerator(style: .light, view: view)
         notification = UINotificationFeedbackGenerator(view: view)
     }
 
-    func deliver(_ text: String, sound: Bool, haptic: NavigationHaptic? = nil, interrupt: Bool = false, valid: (() -> Bool)? = nil) {
-        if let haptic, let startImpact, let guidanceImpact, let notification {
-            switch haptic {
-            case .start: startImpact.prepare(); startImpact.impactOccurred()
-            case .guidance: guidanceImpact.prepare(); guidanceImpact.impactOccurred()
-            case .warning: notification.prepare(); notification.notificationOccurred(.warning)
-            case .alignment:
-                light?.prepare(); light?.impactOccurred()
-                #if DEBUG && !targetEnvironment(simulator)
-                devicePulse?("alignment")
-                #endif
-            case .emergency:
-                doublePulse?.cancel(); guidanceImpact.prepare(); guidanceImpact.impactOccurred(); guidanceImpact.prepare()
-                #if DEBUG && !targetEnvironment(simulator)
-                devicePulse?("stop-first")
-                #endif
-                doublePulse = Task {
-                    do { try await Task.sleep(for:.milliseconds(150)) } catch {return}; guidanceImpact.impactOccurred()
-                    #if DEBUG && !targetEnvironment(simulator)
-                    devicePulse?("stop-second")
-                    #endif
-                }
-            case .arrival: notification.prepare(); notification.notificationOccurred(.success)
-            }
-            #if DEBUG && targetEnvironment(simulator)
-            record("触觉/\(haptic.rawValue)")
-            #endif
+    private func ensureActiveHapticAnchor() {
+        let activeWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })?
+            .windows.first(where: \.isKeyWindow)
+        if let v = attachedHapticView, let win = v.window, !v.isHidden,
+           (activeWindow == nil || win === activeWindow),
+           startImpact != nil, guidanceImpact != nil, notification != nil {
+            return
         }
+        if let activeWindow {
+            attachHaptics(to: activeWindow)
+        }
+    }
+
+    private func fireHaptic(_ haptic: NavigationHaptic) {
+        ensureActiveHapticAnchor()
+        guard let startImpact, let guidanceImpact, let notification else { return }
+        switch haptic {
+        case .start: startImpact.prepare(); startImpact.impactOccurred()
+        case .guidance: guidanceImpact.prepare(); guidanceImpact.impactOccurred()
+        case .warning: notification.prepare(); notification.notificationOccurred(.warning)
+        case .alignment:
+            light?.prepare(); light?.impactOccurred()
+            #if DEBUG && !targetEnvironment(simulator)
+            devicePulse?("alignment")
+            #endif
+        case .emergency:
+            doublePulse?.cancel(); guidanceImpact.prepare(); guidanceImpact.impactOccurred(); guidanceImpact.prepare()
+            #if DEBUG && !targetEnvironment(simulator)
+            devicePulse?("stop-first")
+            #endif
+            doublePulse = Task {
+                do { try await Task.sleep(for:.milliseconds(150)) } catch {return}; guidanceImpact.impactOccurred()
+                #if DEBUG && !targetEnvironment(simulator)
+                devicePulse?("stop-second")
+                #endif
+            }
+        case .arrival:
+            notification.prepare(); notification.notificationOccurred(.success)
+            guidanceImpact.prepare(); guidanceImpact.impactOccurred(intensity: 0.85)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        record("触觉/\(haptic.rawValue)")
+        #endif
+    }
+
+    func deliver(_ text: String, sound: Bool, haptic: NavigationHaptic? = nil, interrupt: Bool = false, valid: (() -> Bool)? = nil) {
         if interrupt { cancelSpeech() }
-        guard (sound || UIAccessibility.isVoiceOverRunning), !text.isEmpty else { return }
-        let line = Line(text: text, valid: valid)
+        let willSpeak = (sound || UIAccessibility.isVoiceOverRunning) && !text.isEmpty
+        if !willSpeak {
+            if let haptic { fireHaptic(haptic) }
+            return
+        }
+        let line = Line(text: text, haptic: haptic, valid: valid)
         guard line.current else { return }
         if !interrupt, isBusy {
+            // Keep haptic synced with the queued line so the phone NEVER buzzes randomly without its matching words!
             if speaking?.speechString != text && announcement != text { pending = line }
             return
         }
@@ -332,8 +376,9 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
         }
     }
     private func speak(_ line: Line, interrupt: Bool) {
-        guard line.current else { releaseAudio(); return }
+        guard line.current else { if !keepAudioSessionActive { releaseAudio() }; return }
         currentLine = line
+        if let h = line.haptic { fireHaptic(h) }
         let text = line.text
         if UIAccessibility.isVoiceOverRunning {
             releaseAudio()
@@ -342,6 +387,13 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
             let priority: UIAccessibilityPriority = interrupt ? .high : .low
             let words = NSAttributedString(string: text, attributes: [.accessibilitySpeechLanguage: speechLanguage.speechLocale, .accessibilitySpeechAnnouncementPriority: priority.rawValue])
             UIAccessibility.post(notification: .announcement, argument: words)
+            // Guard against dropped iOS VoiceOver finish notifications after user swipe interruptions.
+            startupTimeout?.cancel()
+            startupTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(6.5)) } catch { return }
+                guard let self, self.announcement == text else { return }
+                self.advance()
+            }
             return
         }
         guard let speaker = guidanceVoice() else {
@@ -354,25 +406,40 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
         } catch {
             issue = speechLanguage.text("声音输出暂时不可用。请检查音量和音频输出设备，然后点重听。",
                                         "Audio output is unavailable. Check the volume and output device, then tap Replay.")
+            onAudioLifecycle?("audio.activateError", error.localizedDescription)
             return
         }
         let words = AVSpeechUtterance(string: text)
         words.voice = speaker
         words.prefersAssistiveTechnologySettings = false
-        words.rate = 0.48
+        words.rate = speechRate
         words.volume = 1
         speaking = words
         issue = nil
-        guard line.current else { speaking = nil; releaseAudio(); return }
+        guard line.current else { speaking = nil; if !keepAudioSessionActive { releaseAudio() }; return }
+        onAudioLifecycle?("audio.speak", "intr=\(interrupt) len=\(text.count) text=\(String(text.prefix(24)))")
         synthesizer.speak(words)
+        startupTimeout?.cancel()
         startupTimeout = Task { [weak self, weak words] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             guard let self, let words, self.speaking === words else { return }
+            self.onAudioLifecycle?("audio.startupTimeout", "recreating synthesizer; text=\(String(words.speechString.prefix(24)))")
+            self.recreateSynthesizer()
             self.stop()
             self.voice = nil
             self.issue = self.speechLanguage.text("普通话播报未能启动。请检查普通话声音和音频输出，然后点重听。",
                                                  "English speech did not start. Check the English voice and audio output, then tap Replay.")
         }
+    }
+
+    /// Rare dead-engine recovery ONLY when `didStart` fails to fire within 8 seconds.
+    private func recreateSynthesizer() {
+        let old = synthesizer
+        old.delegate = nil
+        old.stopSpeaking(at: .immediate)
+        synthesizer = AVSpeechSynthesizer()
+        synthesizer.usesApplicationAudioSession = true
+        synthesizer.delegate = self
     }
 
     func stop() {
@@ -386,18 +453,17 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
     private func cancelSpeech() {
         cancelStep(); currentLine = nil
         startupTimeout?.cancel()
+        startupTimeout = nil
         pending = nil
         let hadUtterance = speaking != nil
         speaking = nil
         announcement = nil
         if hadUtterance || synthesizer.isSpeaking {
-            // A pending cancel on the old engine must not also cancel the new stop utterance.
-            let old = synthesizer
-            old.delegate = nil
-            old.stopSpeaking(at: .immediate)
-            synthesizer = AVSpeechSynthesizer()
-            synthesizer.usesApplicationAudioSession = true
-            synthesizer.delegate = self
+            // Keep ONE persistent AVSpeechSynthesizer instance! Repeatedly destroying & reallocating
+            // AVSpeechSynthesizer on every interrupt thrash-kills iOS XPC TTS sessions.
+            // Delegate callbacks compare `ObjectIdentifier(utterance)` against `self.speaking` so
+            // stale `didCancel`/`didFinish` callbacks from the stopped utterance are cleanly ignored.
+            synthesizer.stopSpeaking(at: .immediate)
         }
     }
     private func releaseAudio() {
@@ -408,12 +474,15 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
     private func advance() {
         currentLine = nil
         startupTimeout?.cancel()
+        startupTimeout = nil
         speaking = nil
         announcement = nil
         if let next = pending {
             pending = nil
             speak(next, interrupt: false)
-        } else { releaseAudio() }
+        } else if !keepAudioSessionActive {
+            releaseAudio()
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
@@ -421,8 +490,27 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
         let id = ObjectIdentifier(utterance)
         DispatchQueue.main.async { [weak self] in
             guard let self, let current = self.speaking, ObjectIdentifier(current) == id else { return }
-            guard self.currentLine?.current == true else { self.cancelSpeech(); self.releaseAudio(); return }
+            guard self.currentLine?.current == true else {
+                self.cancelSpeech()
+                if !self.keepAudioSessionActive { self.releaseAudio() }
+                return
+            }
             self.startupTimeout?.cancel()
+            self.onAudioLifecycle?("audio.didStart", String(current.speechString.prefix(24)))
+            let maxDuration = max(9.5, Double(current.speechString.count) * 0.55 + 4.0)
+            self.startupTimeout = Task { [weak self, weak current] in
+                do { try await Task.sleep(for: .seconds(maxDuration)) } catch { return }
+                guard let self, let current, self.speaking === current else { return }
+                if !self.synthesizer.isSpeaking {
+                    self.onAudioLifecycle?("audio.watchdog", "recovered stuck speaking slot")
+                    self.advance()
+                } else {
+                    do { try await Task.sleep(for: .seconds(4.5)) } catch { return }
+                    guard self.speaking === current else { return }
+                    self.onAudioLifecycle?("audio.watchdog", "forced advance after \(Int(maxDuration + 4.5))s")
+                    self.advance()
+                }
+            }
             #if DEBUG && !targetEnvironment(simulator)
             self.deviceSpeech?(current.speechString,false)
             #endif
@@ -437,6 +525,7 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
         let id = ObjectIdentifier(utterance)
         DispatchQueue.main.async { [weak self] in
             guard let self, let current = self.speaking, ObjectIdentifier(current) == id else { return }
+            self.onAudioLifecycle?("audio.didFinish", String(current.speechString.prefix(24)))
             #if DEBUG && targetEnvironment(simulator)
             self.record("读完/\(current.speechString)")
             #endif
@@ -451,7 +540,15 @@ private final class ModelStepAudioWriter: @unchecked Sendable {
         let id = ObjectIdentifier(utterance)
         DispatchQueue.main.async { [weak self] in
             guard let self, let current = self.speaking, ObjectIdentifier(current) == id else { return }
+            self.onAudioLifecycle?("audio.didCancel", String(current.speechString.prefix(24)))
             self.advance()
+        }
+    }
+    @objc nonisolated private func audioSessionDeactivated(_ note: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.ownsAudio = false
+            self.onAudioLifecycle?("audio.deactivated", "system")
         }
     }
     @objc nonisolated private func announcementEnded(_ note: Notification) {
@@ -478,5 +575,9 @@ struct HapticAnchor: UIViewRepresentable {
         feedback.attachHaptics(to: view)
         return view
     }
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if uiView.window != nil {
+            feedback.attachHaptics(to: uiView)
+        }
+    }
 }

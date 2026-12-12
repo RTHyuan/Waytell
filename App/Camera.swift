@@ -11,7 +11,7 @@ enum CaptureState: Equatable {
         switch self {
         case .starting: return "正在打开相机…"
         case .ready: return "相机已就绪"
-        case .denied: return "相机权限未开启。请在设置里允许 PathSense 使用相机。"
+        case .denied: return "相机权限未开启。请在设置里允许 Waytell 使用相机。"
         case .restricted: return "这台设备限制了相机使用。请检查设备的使用限制，再重试。"
         case .unavailable: return "当前没有可用的后置相机。请在配有后置相机的 iPhone 上使用导航。"
         case .interrupted: return "相机使用已中断，恢复后可继续扫描。"
@@ -83,8 +83,44 @@ final class SignCamera: NSObject, ARSessionDelegate {
     private var world=0, sequence=0, orientation:CGImagePropertyOrientation = .right
     private var origin:FramePose?, lastNear = -Double.infinity, lastSigns = -Double.infinity
     private var nearBusy=false, signsBusy=false, burst=true, lastNormal=false
+    private var nonNormalSince: TimeInterval? = nil, didResetForCurrentDrop = false
     private var nearEngine=NearVision(), recentObjects:(FramePose,[Sighting])?
-    private let reader=SignVision()
+    private let reader: SignVision
+    private let offlineMode: Bool
+    private var seekDoorClues = false
+    private var rawFrameTap: ((CVPixelBuffer, CGImagePropertyOrientation, FramePose) -> Void)?
+    private var lastRawTapAt = -Double.infinity
+    private var torchWanted = false
+    private var torchAppliedForRun = false
+    private var lastTorchEnsureAt = -Double.infinity
+    private func applyTorch(_ enabled: Bool) {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+              device.hasTorch else { return }
+        if enabled {
+            guard device.isTorchAvailable, device.torchMode != .on else { return }
+            do {
+                try device.lockForConfiguration()
+                try device.setTorchModeOn(level: min(0.85, AVCaptureDevice.maxAvailableTorchLevel))
+                device.unlockForConfiguration()
+            } catch {}
+        } else {
+            guard device.torchMode != .off else { return }
+            do {
+                try device.lockForConfiguration()
+                device.torchMode = .off
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+    init(reader: SignVision = SignVision(), offlineMode: Bool = false) {
+        self.reader = reader
+        self.offlineMode = offlineMode
+        super.init()
+    }
+    func setSeekDoorClues(_ enabled: Bool) { frames.async { self.seekDoorClues = enabled } }
+    func setRawFrameTap(_ tap: ((CVPixelBuffer, CGImagePropertyOrientation, FramePose) -> Void)?) {
+        frames.async { self.rawFrameTap = tap; self.lastRawTapAt = -.infinity }
+    }
     #if DEBUG && targetEnvironment(simulator)
     // Construct the feed on the capture queue, including its one-time loopback pixel load.
     private lazy var replay = SimulatorFeed()
@@ -135,14 +171,21 @@ final class SignCamera: NSObject, ARSessionDelegate {
         let session = self.session ?? ARSession()
         session.delegateQueue=frames; session.delegate=self; gate.sync { activeSession=session }
         resetWorld(); let config=ARWorldTrackingConfiguration(); config.worldAlignment = .gravity
-        config.planeDetection=[.horizontal]; config.providesAudioData=false
+        config.planeDetection = offlineMode ? [.horizontal, .vertical] : [.horizontal]; config.providesAudioData=false
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
         // An interruption can restart this very same ARSession with callbacks already enqueued.
         acceptFramesAfter = session.currentFrame?.timestamp ?? -.infinity
+        torchWanted = true
+        torchAppliedForRun = false
+        lastTorchEnsureAt = -.infinity
         session.run(config,options:[.resetTracking,.removeExistingAnchors]); stream?.event(.state(.ready))
+        frames.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.torchWanted else { return }
+            self.applyTorch(true)
+        }
     }
     private func resetWorld() {
-        world+=1; sequence=0; origin=nil; lastNormal=false; burst=true; recentObjects=nil
+        world+=1; sequence=0; origin=nil; lastNormal=false; nonNormalSince=nil; didResetForCurrentDrop=false; burst=true; recentObjects=nil
         lastNear = -.infinity; lastSigns = -.infinity; lastMappingAt = -.infinity; nearEngine=NearVision()
         gate.sync { lastPublished=nil; lastAssessed=nil; latestPreview=nil; mappingPoints=nil }
         // A suspended display link may not tick when entering the background.
@@ -150,6 +193,9 @@ final class SignCamera: NSObject, ARSessionDelegate {
     }
     func stop() { frames.async {
         self.stream = nil
+        self.torchWanted = false
+        self.torchAppliedForRun = false
+        self.applyTorch(false)
         #if DEBUG && targetEnvironment(simulator)
         self.videoReplay?.stop()
         self.videoReplay = nil
@@ -163,6 +209,9 @@ final class SignCamera: NSObject, ARSessionDelegate {
     } }
     func sessionWasInterrupted(_ session: ARSession) {
         guard session === self.session else { return }
+        torchWanted = false
+        torchAppliedForRun = false
+        applyTorch(false)
         acceptFramesAfter = .infinity
         resetWorld()
         stream?.event(.state(.interrupted))
@@ -170,16 +219,47 @@ final class SignCamera: NSObject, ARSessionDelegate {
     func sessionInterruptionEnded(_ session:ARSession) { if session === self.session && stream != nil { run() } }
     func session(_ session: ARSession, didFailWithError error: Error) {
         guard session === self.session else { return }
+        torchWanted = false
+        torchAppliedForRun = false
+        applyTorch(false)
         acceptFramesAfter = .infinity
         resetWorld()
         stream?.event(.state(.failed("位置追踪中断。请站定，点重试相机。")))
     }
     func session(_ session:ARSession,didUpdate frame:ARFrame) {
         guard session === self.session, let stream, frame.timestamp > acceptFramesAfter else { return }
+        if torchWanted && (!torchAppliedForRun || frame.timestamp - lastTorchEnsureAt >= 2.0) {
+            torchAppliedForRun = true
+            lastTorchEnsureAt = frame.timestamp
+            applyTorch(true)
+        }
         let quality:String
-        switch frame.camera.trackingState { case .normal:quality="normal"; case .notAvailable:quality="unavailable"; case .limited(let why):quality="limited_\(why)" }
-        if quality != "normal" && lastNormal { resetWorld() }
-        lastNormal=quality == "normal"; sequence+=1
+        let hardWorldLoss: Bool
+        switch frame.camera.trackingState {
+        case .normal:
+            quality = "normal"
+            hardWorldLoss = false
+            nonNormalSince = nil
+            didResetForCurrentDrop = false
+        case .notAvailable:
+            quality = "unavailable"
+            hardWorldLoss = true
+        case .limited(let why):
+            quality = "limited_\(why)"
+            hardWorldLoss = (why == .relocalizing)
+        }
+        // Only reset the AR world on genuine relocalization / unavailable tracking or sustained (>= 5.0s) drop —
+        // NEVER wipe active 360° sweeps or flash the AR guidance ribbon when spinning past a blank white corridor wall!
+        if quality != "normal" {
+            if nonNormalSince == nil { nonNormalSince = frame.timestamp }
+            let dropDuration = frame.timestamp - (nonNormalSince ?? frame.timestamp)
+            if !didResetForCurrentDrop && (lastNormal || dropDuration >= 5.0) && (hardWorldLoss || dropDuration >= 5.0) {
+                resetWorld()
+                nonNormalSince = frame.timestamp
+                didResetForCurrentDrop = true
+            }
+        }
+        lastNormal = (quality == "normal"); sequence += 1
         let m=frame.camera.transform, k=frame.camera.intrinsics
         var p=FramePose(id:.init(session:stream.id,world:world,frame:sequence),time:frame.timestamp,
           transform:(0..<4).flatMap { c in (0..<4).map { Double(m[c][$0]) } },intrinsics:(0..<3).flatMap { c in (0..<3).map { Double(k[c][$0]) } },
@@ -190,17 +270,25 @@ final class SignCamera: NSObject, ARSessionDelegate {
                                      sensorOrientation: orientation, buffer: frame.capturedImage)
         gate.sync { lastPublished=pose; latestPreview=capture }
         stream.event(.pose(pose))
-        if pose.normal, pose.time - lastMappingAt >= 0.5 {
+        if let tap = rawFrameTap, pose.time - lastRawTapAt >= 0.25 {
+            lastRawTapAt = pose.time
+            tap(frame.capturedImage, orientation, pose)
+        }
+        if !offlineMode, pose.normal, pose.time - lastMappingAt >= 0.5 {
             lastMappingAt = pose.time
             let sample = Self.mappingSample(frame, pose: pose)
             gate.sync { mappingPoints = sample }
         }
-        guard !nearBusy, pose.time-lastNear>=0.105 else {return}; nearBusy=true; lastNear=pose.time
+        // Shape ANE traffic in offline mode: 4 Hz human detection + ~2.2 FPS multi-zone OCR
+        // keeps Apple Intelligence VLM fast (~1.1s) while catching projecting & ceiling signs immediately!
+        let nearInterval = offlineMode ? 0.25 : 0.105
+        let keyInterval = offlineMode ? 0.42 : 0.55
+        guard !nearBusy, pose.time-lastNear>=nearInterval else {return}; nearBusy=true; lastNear=pose.time
         let engine=nearEngine, o=orientation
-        let objects=recentObjects.flatMap { old,items in old.id.sameWorld(pose.id) && pose.time-old.time<0.65 && abs(turnAngle(old.heading-pose.heading))<5 && old.position.groundDistance(pose.position)<0.12 ? items:nil } ?? []
-        let wantKey = !signsBusy && !furnitureBusy && (burst || pose.time-lastSigns>=0.55)
+        let objects: [Sighting] = offlineMode ? [] : (recentObjects.flatMap { old,items in old.id.sameWorld(pose.id) && pose.time-old.time<0.65 && abs(turnAngle(old.heading-pose.heading))<5 && old.position.groundDistance(pose.position)<0.12 ? items:nil } ?? [])
+        let wantKey = !signsBusy && (offlineMode || !furnitureBusy) && (burst || pose.time-lastSigns>=keyInterval)
         let furniture: FurnitureSample?
-        if !furnitureBusy && (wantKey || pose.time-lastFurniture>=0.30) {
+        if !offlineMode && !furnitureBusy && (wantKey || pose.time-lastFurniture>=0.30) {
             let sample=FurnitureSample(), buffer=frame.capturedImage; furniture=sample; furnitureBusy=true; lastFurniture=pose.time
             furnitureWorker.async {
                 sample.items=Self.furniture(buffer,o); sample.ready.leave()
@@ -221,15 +309,26 @@ final class SignCamera: NSObject, ARSessionDelegate {
                 guard self.stream?.id==stream.id && self.world==pose.id.world else { if wantKey { self.signsBusy=false }; return }
                 self.gate.sync { self.lastAssessed = near }
                 stream.event(.near(near))
-                if wantKey, let furniture {
-                    // Copy the buffer reference, not the ARFrame, for the slower worker.
+                if wantKey {
                     let buffer=frame.capturedImage
-                    furniture.ready.notify(queue:self.semantics) {
-                        let key=self.key(buffer,pose:pose,o:o,near:near,target:stream.target,cloud:stream.cloud,localized:furniture.items)
-                        self.frames.async {
-                            self.signsBusy=false
-                            guard self.stream?.id==stream.id && self.world==pose.id.world else {return}
-                            stream.event(.key(key))
+                    let seekDoors=self.seekDoorClues
+                    if let furniture {
+                        furniture.ready.notify(queue:self.semantics) {
+                            let key=self.key(buffer,pose:pose,o:o,near:near,target:stream.target,cloud:stream.cloud,localized:furniture.items,seekDoors:seekDoors)
+                            self.frames.async {
+                                self.signsBusy=false
+                                guard self.stream?.id==stream.id && self.world==pose.id.world else {return}
+                                stream.event(.key(key))
+                            }
+                        }
+                    } else {
+                        self.semantics.async {
+                            let key=self.key(buffer,pose:pose,o:o,near:near,target:stream.target,cloud:stream.cloud,localized:[],seekDoors:seekDoors)
+                            self.frames.async {
+                                self.signsBusy=false
+                                guard self.stream?.id==stream.id && self.world==pose.id.world else {return}
+                                stream.event(.key(key))
+                            }
                         }
                     }
                 }
@@ -270,9 +369,9 @@ final class SignCamera: NSObject, ARSessionDelegate {
         }
         return MappingPointBatch(pose: pose, points: Array(frame.rawFeaturePoints?.points.prefix(1_000).map(V3.init) ?? []), source: "visual_features")
     }
-    private func key(_ buffer:CVPixelBuffer,pose:FramePose,o:CGImagePropertyOrientation,near:NearField,target:Destination,cloud:Bool,localized:[Sighting], immutableReplay:Bool = false) -> KeyObservation {
+    private func key(_ buffer:CVPixelBuffer,pose:FramePose,o:CGImagePropertyOrientation,near:NearField,target:Destination,cloud:Bool,localized:[Sighting], immutableReplay:Bool = false, seekDoors:Bool = false) -> KeyObservation {
         let image=CIImage(cvPixelBuffer:buffer).oriented(o)
-        let (frame, scene) = keyPixels(buffer, orientation: o, image: image, target: target, capture: pose.id, immutableReplay: immutableReplay)
+        let (frame, scene) = keyPixels(buffer, orientation: o, image: image, target: target, capture: pose.id, immutableReplay: immutableReplay, seekDoors: seekDoors)
         let gray=FloorImage(buffer,pose:pose)
         var candidates=scene.doorBoxes.map { r -> Sighting in let b=ImageBox(vision:r); return .init(kind:.door,box:b,confidence:scene.geometricDoor ? 0.71:0.85,appearance:gray?.signature(b)) }
         candidates += (frame?.lines ?? []).filter { !$0.bounds.isEmpty && $0.confidence>=0.55 }.prefix(12).map { .init(kind:.sign,box:ImageBox(vision:$0.bounds),confidence:$0.landmarkConfidence,label:String($0.text.prefix(80))) }
@@ -295,8 +394,10 @@ final class SignCamera: NSObject, ARSessionDelegate {
             // raster; FramePose.exif converts normalized upright boxes to sensor coordinates.
             if let cg = RouteVision.renderer.createCGImage(image, from: image.extent) {
                 let still = UIImage(cgImage: cg)
-                for quality in [0.82, 0.65, 0.48] {
-                    if let data = still.jpegData(compressionQuality: quality), data.count <= CloudClient.imageLimit {
+                let maxBytes = 8 * 1024 * 1024
+                let qualities: [CGFloat] = offlineMode ? [0.78] : [0.82, 0.65, 0.48]
+                for quality in qualities {
+                    if let data = still.jpegData(compressionQuality: quality), data.count <= maxBytes {
                         jpeg = data; width = cg.width; height = cg.height; break
                     }
                 }
@@ -305,14 +406,17 @@ final class SignCamera: NSObject, ARSessionDelegate {
         return .init(pose:pose,features:candidates,signs:frame,jpeg:jpeg,sentWidth:width,sentHeight:height,sceneSignature:gray?.signature(.init(0.10,0.10,0.90,0.73)))
     }
     private func keyPixels(_ buffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, image: CIImage,
-                           target: Destination, capture: FrameID, immutableReplay: Bool) -> (FrameResult?, SceneClues) {
+                           target: Destination, capture: FrameID, immutableReplay: Bool, seekDoors: Bool = false) -> (FrameResult?, SceneClues) {
         #if DEBUG && targetEnvironment(simulator)
         if immutableReplay, let last = lastReplayRead, last.buffer === buffer,
            last.capture.sameWorld(capture), last.target == target { return (last.frame, last.scene) }
         #endif
         var frame=try? reader.frame(buffer,orientation:orientation,target:target)
         let scene:SceneClues
-        if frame?.scene.doorBoxes.isEmpty == false { scene=frame!.scene }
+        if offlineMode {
+            // Only run heavy RouteVision door classification in offline mode when actually inside a room seeking an exit door.
+            scene = seekDoors ? RouteVision.scene(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:orientation),image:image) : SceneClues()
+        } else if frame?.scene.doorBoxes.isEmpty == false { scene=frame!.scene }
         else if frame?.scene == SceneClues(), !(frame?.lines.isEmpty ?? true) { scene=RouteVision.scene(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:orientation),image:image) }
         else { scene=frame?.scene ?? SceneClues() }
         // OCR suppresses the reader's opportunistic classifier. Restore the independent
@@ -535,7 +639,7 @@ struct CameraPreview: UIViewRepresentable {
             }
             camera.previewSurface = self
             let link = CADisplayLink(target: self, selector: #selector(tick))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
             link.add(to: .main, forMode: .common)
             displayLink = link
         }

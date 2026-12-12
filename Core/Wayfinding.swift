@@ -321,9 +321,9 @@ struct WayfindingJourney: Equatable {
                     setTask(.approachDestination); stage = .corridor
                     if case .unmeasured = entrance {
                         action = .confirmUnmeasuredEntrance
-                        prompt = "读到\(target.text)标牌，距离尚未测出。如果已经在入口旁，请独立核对后确认。"
+                        prompt = "读到「\(target.text)」的独立标牌，距离尚未测出。如果已经在入口旁，请独立核对后确认。"
                     } else {
-                        action = nil; prompt = "读到\(target.text)标牌。请观察相应入口和下一步区域。"
+                        action = nil; prompt = "读到「\(target.text)」标牌。请观察相应入口和下一步区域。"
                     }
                     return
                 }
@@ -476,6 +476,8 @@ extension WayfindingSigns {
     var votingEvidence: Self {
         var facts = self
         facts.scene = SceneClues()
+        facts.targetBox = nil
+        if facts.target != nil { facts.wallBlockLetter = nil }
         if facts != Self() { return facts }
         facts.scene = scene
         facts.scene.doorBoxes = []
@@ -487,20 +489,22 @@ extension WayfindingSigns {
 /// can both mention the target while pointing to different floors or opposite arrows.
 struct RouteEvidenceGate {
     private var candidate: WayfindingSigns?
+    private var candidateSince: TimeInterval = 0
     private var lastTime: TimeInterval = -.infinity
     private var delivered: WayfindingSigns?
     private var candidateID: Int?, deliveredID: Int?
     private var currentRepeated = false
     private var lastUseful: TimeInterval
     init(now: TimeInterval) { lastUseful = now }
-    func stillConfirmed(_ signs: WayfindingSigns, landmarkID: Int) -> Bool {
+    func stillConfirmed(_ signs: WayfindingSigns, landmarkID: Int? = nil) -> Bool {
         let evidence = signs.votingEvidence
         return currentRepeated && candidate == evidence && delivered == evidence && deliveredID == landmarkID && candidateID == landmarkID
     }
     mutating func accept(_ signs: WayfindingSigns, at now: TimeInterval, landmarkID: Int? = nil) -> Bool {
         guard now > lastTime else { return false }
         let signs = signs.votingEvidence
-        let repeated = candidate == signs && candidateID == landmarkID && (0.1...3.5).contains(now - lastTime)
+        if candidate != signs || candidateID != landmarkID || now - lastTime > 3.5 { candidateSince = now }
+        let repeated = candidate == signs && candidateID == landmarkID && now - candidateSince >= 0.1
         currentRepeated = repeated; candidate = signs; candidateID = landmarkID
         lastTime = now
         if repeated, signs != WayfindingSigns() {
